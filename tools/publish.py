@@ -7,6 +7,8 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 REPO = 'ProjectEio/OchaChan-Builtin-Plugins'
@@ -22,6 +24,28 @@ def gh(*args, data=None):
 def api(path, data=None, method='POST'):
     args = ['--method', method, '--input', '-'] if data else []
     return json.loads(gh('api', f'repos/{STORE}/{path}', *args, data=data))
+
+
+def verified_request(tag, expected):
+    """Use the request produced by the release workflow after it has verified all assets."""
+    commit = gh('api', f'repos/{REPO}/commits/{tag}', '--jq', '.sha')
+    for _ in range(12):
+        runs = json.loads(gh('run', 'list', '-R', REPO, '--workflow', 'release.yml',
+                             '--event', 'release', '--branch', tag, '--commit', commit,
+                             '--json', 'databaseId', '--limit', '1'))
+        if runs:
+            break
+        time.sleep(5)
+    else:
+        raise RuntimeError('The release verification workflow has not started. Retry with --submit.')
+    run = str(runs[0]['databaseId'])
+    subprocess.run(['gh', 'run', 'watch', run, '-R', REPO, '--exit-status', '--interval', '5'], check=True)
+    with tempfile.TemporaryDirectory() as folder:
+        gh('run', 'download', run, '-R', REPO, '--name', 'store-request', '--dir', folder)
+        request = json.loads((Path(folder) / 'official.json').read_bytes())
+    if request != json.loads(expected):
+        raise ValueError('The verified release request does not match the selected tag')
+    return json.dumps(request, indent=2) + '\n'
 
 
 def submit(tag, body):
@@ -85,4 +109,4 @@ if __name__ == '__main__':
     else:
         if args.publish:
             release(args.tag, args.publish)
-        submit(args.tag, request)
+        submit(args.tag, verified_request(args.tag, request))

@@ -1,6 +1,6 @@
 # Ocha Chan 官方插件
 
-[下载已签名的插件](https://github.com/ProjectEio/OchaChan-Builtin-Plugins/releases/latest) · [插件目录](https://github.com/ProjectEio/OchanChan-Plugin/blob/main/PLUGINS.md) · [宿主](https://github.com/ProjectEio/OchaChan)
+[下载已签名的插件](https://github.com/ProjectEio/OchaChan-Builtin-Plugins/releases/latest) · [插件目录](https://github.com/ProjectEio/OchanChan-Plugin/releases/latest) · [宿主](https://github.com/ProjectEio/OchaChan)
 
 首版提供 101 个引擎插件，适用于 Android 14 及以上的 ARM64 设备。建议在应用的插件商店中安装。也可以下载单个 `.ocha` 文件导入。各引擎支持的资源和运行范围可在对应目录的 `ocha.ini` 查看。
 
@@ -27,6 +27,6 @@ python tools/packages.py dist/v1.0.0 --build
 python tools/publish.py v1.0.0 --publish dist/v1.0.0
 ```
 
-命令会先验签，上传草稿，核对全部附件摘要，然后发布正式版并自动向商店提交 `releases/official.json` 的 PR。商店独立下载插件，验签后更新清单。每次更新需要新的 Release 标签，变更内容的插件还需要递增自身版本。
+命令先验签并上传草稿，核对全部附件摘要后发布正式版。Release 工作流会下载所有插件，逐个核对证书、吊销列表、版本与源码清单，生成 `store-request`。本机发布命令等待工作流通过，取回该请求并自动向商店提交 `releases/official.json` 的 PR。商店独立下载插件，验证后自动合并并发布新的索引 Release。每次更新需要新的 Release 标签，变更内容的插件还需要递增自身版本。
 
-GitHub Release 工作流只读复核附件并生成上架请求。如果是从 GitHub 页面手动发布，可在本机运行 `python tools/publish.py v1.0.0 --submit` 补交 PR。组织限制 Actions 直接创建 PR，因此跨仓投稿由本机 GitHub CLI 完成。
+如果是从 GitHub 页面手动发布，可在本机运行 `python tools/publish.py v1.0.0 --submit` 补交 PR。组织限制 Actions 直接创建 PR，因此跨仓投稿由本机 GitHub CLI 完成。

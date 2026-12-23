@@ -1,0 +1,7 @@
+<player xmlns:android="http://schemas.android.com/apk/res/android" registrar="GodotPlayer">
+    <activity android:name="dev.ocha.GodotGameActivity" android:exported="false"
+        android:process=":godot" android:screenOrientation="sensorLandscape"
+        android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+        android:hardwareAccelerated="true"
+        android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|uiMode|navigation|locale|layoutDirection|fontScale"/>
+</player>

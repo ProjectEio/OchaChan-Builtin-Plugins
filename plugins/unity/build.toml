@@ -1,0 +1,4 @@
+native = true
+lzma = true
+matrix = false
+hints = ["Unity / Utage"]

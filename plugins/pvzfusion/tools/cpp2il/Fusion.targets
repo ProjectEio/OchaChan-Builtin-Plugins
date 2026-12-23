@@ -1,0 +1,14 @@
+<Project>
+  <!-- Compile the Core checkout for the installed SDK without editing upstream. -->
+  <PropertyGroup>
+    <TargetFrameworks Condition="'$(TargetFrameworks)' != ''">net9.0</TargetFrameworks>
+    <LangVersion>preview</LangVersion>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>false</EnableAotAnalyzer>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Cpp2IL.Core'">
+    <Compile Remove="Analysis/LocalVariables.cs;Analysis/MetadataResolver.cs;Analysis/StackAnalyzer.cs;ISIL/Instruction.cs;ISIL/FieldReference.cs;ISIL/OpCode.cs;InstructionSets/X86InstructionSet.cs;IlGenerator.cs" />
+    <Compile Include="$(MSBuildProjectDirectory)/../../overlay/*.cs" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../../tests/pvzfusion_probe.cs" Link="Probe.cs" />
+    <PackageReference Include="Microsoft.ILVerification" Version="9.0.0" />
+    <PackageReference Include="System.Reflection.Metadata" Version="9.0.0" />
+    <ProjectReference Include="../../../../build/pvzfusion/cpp2il/upstream/Cpp2IL.Core/Cpp2IL.Core.csproj" />
+  </ItemGroup>
+</Project>

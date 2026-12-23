@@ -1,0 +1,3 @@
+native = true
+matrix = false
+hints = [".arc", ".mjo"]

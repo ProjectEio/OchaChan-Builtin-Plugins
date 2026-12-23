@@ -1,0 +1,8 @@
+android_builder = "brotato_runtime"
+cache = ["source.zip", "vendor/SCons/**/*.py", "exports/*.c"]
+
+[runtime_files]
+"libgodo3_android.so" = "lib/arm64-v8a/libgodo3_android.so"
+"libbrotato_deps.so" = "lib/arm64-v8a/libbrotato_deps.so"
+"assets/licenses/godot3-LICENSE.txt" = "assets/licenses/godot3-LICENSE.txt"
+"assets/licenses/godot3-COPYRIGHT.txt" = "assets/licenses/godot3-COPYRIGHT.txt"

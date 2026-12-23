@@ -1,0 +1,7 @@
+<player xmlns:android="http://schemas.android.com/apk/res/android" registrar="System4Activity">
+    <activity android:name="dev.ocha.System4Activity" android:exported="false"
+        android:process=":system4" android:screenOrientation="sensorLandscape"
+        android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+        android:enableOnBackInvokedCallback="true" android:hardwareAccelerated="true"
+        android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|uiMode|navigation|locale|layoutDirection|fontScale"/>
+</player>

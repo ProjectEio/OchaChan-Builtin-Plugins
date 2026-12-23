@@ -1,0 +1,4 @@
+android_builder = "pvzfusion_fex"
+builder_files = ["pvz_fex.py"]
+cache = ["fex/fex*.tgz"]
+licenses = true

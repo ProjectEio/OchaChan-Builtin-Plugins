@@ -1,0 +1,10 @@
+matrix = false
+sources = ["stb"]
+hints = ["script.mpk"]
+android_builder = "mages_media"
+cache = ["librempeg.tgz"]
+builder_files = ["mages_media.sh", "media/decoder.cpp", "system4/build_android.py", "system4/sources.json"]
+
+[runtime_files]
+"libmages_media.so" = "libmages_media.so"
+"assets/licenses/librempeg.txt" = "license.txt"

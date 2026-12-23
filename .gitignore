@@ -1,0 +1,11 @@
+build/
+dist/
+host/
+__pycache__/
+*.key
+*.p12
+*.pass
+*.pem
+*.ocha
+*.zip
+.env*

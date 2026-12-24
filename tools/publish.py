@@ -13,7 +13,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 REPO = 'ProjectEio/OchaChan-Builtin-Plugins'
-STORE = 'ProjectEio/OchanChan-Plugin'
+STORE = 'ProjectEio/OchaChan-Plugin'
 REQUEST = 'releases/official.json'
 
 

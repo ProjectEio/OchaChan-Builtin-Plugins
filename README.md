@@ -3,7 +3,7 @@
 101 个官方引擎插件（Android 14+ ARM64，ABI 8），支持范围见各目录 `ocha.ini`。
 
 - [发行包](https://github.com/ProjectEio/OchaChan-Builtin-Plugins/releases/latest)
-- [插件商店](https://github.com/ProjectEio/OchanChan-Plugin/releases/latest)
+- [插件商店](https://github.com/ProjectEio/OchaChan-Plugin/releases/latest)
 - [宿主](https://github.com/ProjectEio/OchaChan)
 
 ## 本地构建

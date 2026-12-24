@@ -15,7 +15,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-STORE = 'https://raw.githubusercontent.com/ProjectEio/OchanChan-Plugin/main/channel.json'
+STORE = 'https://raw.githubusercontent.com/ProjectEio/OchaChan-Plugin/main/channel.json'
 
 
 def build(host):

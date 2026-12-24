@@ -1,9 +1,21 @@
 """Shared Windows Android build paths. Importing this module requires no installed SDK."""
 
 import os
+import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def ccache_path():
+    if os.getenv("OCHA_NO_CCACHE") == "1":
+        return None
+    return shutil.which("ccache")
+
+
+def wrap_compiler(compiler):
+    cache = ccache_path()
+    return (cache, compiler) if cache else (compiler,)
 
 
 def android_sdk():

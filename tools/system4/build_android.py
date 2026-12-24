@@ -12,9 +12,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 if __package__ == "tools.system4":
-    from ..android_env import LLVM, NDK, SDK
+    from ..android_env import LLVM, NDK, SDK, wrap_compiler
 else:
-    from android_env import LLVM, NDK, SDK
+    from android_env import LLVM, NDK, SDK, wrap_compiler
 
 HERE = Path(__file__).resolve().parent
 MSYS = Path(os.getenv("MSYS2_ROOT") or SDK.parent / "msys2") / "usr/bin"
@@ -188,7 +188,7 @@ def build_engine(work, env, sdl):
     def compile_source(item):
         index, path = item
         obj = out / f"{index}-{path.stem}.o"
-        subprocess.run([cc, *flags, "-c", path, "-o", obj], check=True)
+        subprocess.run([*wrap_compiler(cc), *flags, "-c", path, "-o", obj], check=True)
         return obj
 
     with ThreadPoolExecutor(12) as pool:

@@ -10,9 +10,11 @@ from functools import cache
 from pathlib import Path
 
 if __package__:
+    from .android_env import wrap_compiler
     from .charsets import generate_cp932, generate_system4
     from .plugin_manifest import is_arm64_module, parse_manifest
 else:
+    from android_env import wrap_compiler
     from charsets import generate_cp932, generate_system4
     from plugin_manifest import is_arm64_module, parse_manifest
 
@@ -166,25 +168,30 @@ def _stage_runtime(tool, key, dest, android):
 
 def build_modules(tmp, dest, toolchain, run, android, keys):
     selected = tuple(keys)
-    generate_cp932(tmp)
+    # Stable path so ccache direct mode hits across runs instead of missing on random tmp dirs.
+    headers = ROOT / "build/generated-headers"
+    headers.mkdir(parents=True, exist_ok=True)
+    generate_cp932(headers)
     # Match the generated include set used by CMake.
-    generate_system4(tmp)
+    generate_system4(headers)
     dest.mkdir(parents=True, exist_ok=True)
     cxx = toolchain / "clang++.exe" if android else "clang++"
+    cxx_cmd = wrap_compiler(cxx)
     platform = (["--target=aarch64-linux-android34", "-fPIC", "-fvisibility=hidden",
                  "-ffunction-sections", "-fdata-sections"]
                 if android else ["-D_CRT_SECURE_NO_WARNINGS"])
     common = [*platform, "-std=c++20", "-O2", "-fno-exceptions", "-fno-rtti", "-Wall", "-Wextra"]
     if android:
         common.append("-fvisibility-inlines-hidden")
-    for folder in (SHARED, tmp, ROOT / "sdk/include", ROOT / "third_party/vorbis", ROOT / "third_party/lzma"):
+    for folder in (SHARED, headers, ROOT / "sdk/include", ROOT / "third_party/vorbis", ROOT / "third_party/lzma"):
         common.extend(["-I", folder])
     formats = tmp / "formats.o"
-    run(cxx, *common, "-c", SHARED / "formats.cpp", "-o", formats)
+    run(*cxx_cmd, *common, "-c", SHARED / "formats.cpp", "-o", formats)
     cc = toolchain / "clang.exe" if android else "clang"
+    cc_cmd = wrap_compiler(cc)
     # The linker pulls only referenced objects, as it does for ocha_shared in CMake.
     puff = tmp / "puff.o"
-    run(cc, *platform, "-O2", "-c", SHARED / "puff/puff.c", "-o", puff)
+    run(*cc_cmd, *platform, "-O2", "-c", SHARED / "puff/puff.c", "-o", puff)
     shared = tmp / "libocha_shared.a"
     run(toolchain / "llvm-ar.exe" if android else "llvm-ar", "rcs", shared, formats, puff)
 
@@ -201,11 +208,15 @@ def build_modules(tmp, dest, toolchain, run, android, keys):
         extra = []
         for unit in sorted((folder / "src").glob("*.c")):
             obj = tmp / f"{key}-{unit.stem}.o"
-            run(cc, *platform, "-std=c11", "-O2", "-I", ROOT / "sdk/include",
+            run(*cc_cmd, *platform, "-std=c11", "-O2", "-I", ROOT / "sdk/include",
                 "-I", folder / "include", "-c", unit, "-o", obj)
             extra.append(obj)
-        run(cxx, *common, "-I", folder / "include", "-shared",
-            *sorted((folder / "src").glob("*.cpp")), *extra, shared, *link, "-o", dest / binary)
+        objects = []
+        for unit in sorted((folder / "src").glob("*.cpp")):
+            obj = tmp / f"{key}-{unit.stem}.o"
+            run(*cxx_cmd, *common, "-I", folder / "include", "-c", unit, "-o", obj)
+            objects.append(obj)
+        run(cxx, *platform, "-shared", *objects, *extra, shared, *link, "-o", dest / binary)
         package_module(key, dest, android)
 
     # Each interpreter is compiled in its own module.

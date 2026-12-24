@@ -14,11 +14,11 @@ from pathlib import Path
 from typing import NamedTuple
 
 if __package__:
-    from .android_env import LLVM, NDK, ROOT, SDK
+    from .android_env import LLVM, NDK, ROOT, SDK, ccache_path
     from .charsets import generate_gbk
     from .engine_pack import distribute, package_module
 else:
-    from android_env import LLVM, NDK, ROOT, SDK
+    from android_env import LLVM, NDK, ROOT, SDK, ccache_path
     from charsets import generate_gbk
     from engine_pack import distribute, package_module
 
@@ -189,6 +189,10 @@ def configure_fex(project, out, version, offline, patch=None):
         "OCHA_FEX": project.as_posix(),
         "Python_EXECUTABLE": Path(sys.executable).as_posix(),
     }
+    if cache := ccache_path():
+        launcher = Path(cache).as_posix()
+        options["CMAKE_C_COMPILER_LAUNCHER"] = launcher
+        options["CMAKE_CXX_COMPILER_LAUNCHER"] = launcher
     subprocess.run(
         [cmake, "-S", src, "-B", obj, "-GNinja", *(f"-D{k}={v}" for k, v in options.items())], check=True
     )

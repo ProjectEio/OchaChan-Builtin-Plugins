@@ -9,10 +9,10 @@ import zipfile
 from pathlib import Path
 
 if __package__:
-    from .android_env import LLVM, ROOT
+    from .android_env import LLVM, ROOT, wrap_compiler
     from .engine_pack import ALL_ENGINES, CATALOG, build_modules, distribute, recipe
 else:
-    from android_env import LLVM, ROOT
+    from android_env import LLVM, ROOT, wrap_compiler
     from engine_pack import ALL_ENGINES, CATALOG, build_modules, distribute, recipe
 
 OUT = ROOT / "build"
@@ -63,28 +63,32 @@ def build_host(tmp, android=True):
     if android:
         cxx = LLVM / "clang++.exe"
         sources = [ROOT / f"native/{unit}.cpp" for unit in (*HOST_UNITS, "surface_android")]
-        flags = [
-            "--target=aarch64-linux-android34", "-fPIC",
-            "-shared",
-            "-fvisibility=hidden", "-fvisibility-inlines-hidden",
-            "-ffunction-sections", "-fdata-sections", "-Wl,--exclude-libs,ALL,--gc-sections",
-            "-Wl,-z,max-page-size=16384",
-            "-Wl,-z,relro,-z,now",
-            "-Wl,--no-undefined",
-            "-static-libstdc++",
-            "-landroid",
-            "-ldl",
-            "-lm",
-        ]
+        compile_flags = ["--target=aarch64-linux-android34", "-fPIC",
+                         "-fvisibility=hidden", "-fvisibility-inlines-hidden",
+                         "-ffunction-sections", "-fdata-sections"]
+        link_flags = ["--target=aarch64-linux-android34", "-fPIC", "-shared",
+                      "-Wl,--exclude-libs,ALL,--gc-sections",
+                      "-Wl,-z,max-page-size=16384",
+                      "-Wl,-z,relro,-z,now",
+                      "-Wl,--no-undefined",
+                      "-static-libstdc++",
+                      "-landroid",
+                      "-ldl",
+                      "-lm"]
+        objects = []
+        for source in sources:
+            obj = tmp / f"{source.stem}.o"
+            run(*wrap_compiler(cxx), *HOST_FLAGS, *compile_flags, "-c", source, "-o", obj)
+            objects.append(obj)
         out = tmp / "libocha.so"
-        run(cxx, *HOST_FLAGS, *flags, *sources, "-Wl,-soname,libocha.so", "-o", out)
+        run(cxx, *objects, *link_flags, "-Wl,-soname,libocha.so", "-o", out)
         return out
     out = OUT / "ocha.dll"
     # Windows tests link the same objects as the Flutter host.
     objects = []
     for unit in HOST_UNITS:
         obj = tmp / f"{unit}.obj"
-        run("clang++", *HOST_FLAGS, "-c", ROOT / f"native/{unit}.cpp", "-o", obj)
+        run(*wrap_compiler("clang++"), *HOST_FLAGS, "-c", ROOT / f"native/{unit}.cpp", "-o", obj)
         objects.append(obj)
     run("clang++", *objects, "-shared", "-o", out)
     return out

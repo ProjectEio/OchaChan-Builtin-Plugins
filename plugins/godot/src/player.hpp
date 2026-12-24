@@ -60,9 +60,71 @@ inline bool project(FILE *f) {
 }
 
 struct Player {
+    static std::string fold(std::string_view s) {
+        std::string out(s);
+        for (char &c : out)
+            if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        return out;
+    }
+
+    static bool isImage(std::string_view s) {
+        return s.ends_with(".png") || s.ends_with(".jpg") || s.ends_with(".jpeg") ||
+               s.ends_with(".webp");
+    }
+
+    static void detectCover(ocha_session env, const std::string &entry) {
+        if (!ocha_suffix(entry.c_str(), "project.godot")) return;
+        char path[4096];
+        if (!joinPath(path, sizeof(path), ocha_data_dir(env), entry.c_str())) return;
+        auto f = openBinary(path, "rb");
+        if (!f) return;
+        if (!seekOffset(f, 0, SEEK_END)) { fclose(f); return; }
+        auto size = tellOffset(f);
+        if (size <= 0 || size > (1 << 20) || !seekOffset(f, 0, SEEK_SET)) { fclose(f); return; }
+        std::string text(size_t(size), '\0');
+        auto got = fread(text.data(), 1, text.size(), f);
+        fclose(f);
+        text.resize(got);
+        std::string art;
+        size_t pos = 0;
+        while (pos < text.size()) {
+            size_t eol = text.find('\n', pos);
+            std::string_view line(text.data() + pos, (eol == text.npos ? text.size() : eol) - pos);
+            while (!line.empty() && (line.front() == ' ' || line.front() == '\t')) line.remove_prefix(1);
+            while (!line.empty() && (line.back() == ' ' || line.back() == '\t' || line.back() == '\r'))
+                line.remove_suffix(1);
+            if (fold(line).starts_with("config/icon=")) {
+                auto val = line.substr(12);
+                while (!val.empty() && (val.front() == ' ' || val.front() == '\t')) val.remove_prefix(1);
+                if (val.size() > 9 && val.starts_with("\"res://") && val.back() == '"') {
+                    art = fold(val.substr(7, val.size() - 8));
+                }
+                break;
+            }
+            if (eol == text.npos) break;
+            pos = eol + 1;
+        }
+        if (art.empty() || !isImage(art) || !ocha_valid_path(art.c_str())) return;
+        std::string root = fold(entry.substr(0, entry.size() - sizeof("project.godot") + 1));
+        std::string target = root + art;
+        size_t slash = art.rfind('/');
+        std::string leaf = slash == art.npos ? art : art.substr(slash + 1);
+        const char *list = ocha_list_files(env, leaf.c_str());
+        char file[4096];
+        while (ocha_next_path(&list, file, sizeof(file)) > 0) {
+            if (fold(file) == target && ocha_valid_path(file)) {
+                ocha_set(env, OCHA_FIELD_COVER, file);
+                return;
+            }
+        }
+    }
+
     int onParse(ocha_session env) {
         std::string entry = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_suffix(entry.c_str(), ".pck")) return ocha_index_game(env);
+        if (!ocha_suffix(entry.c_str(), ".pck")) {
+            detectCover(env, entry);
+            return ocha_index_game(env);
+        }
         char path[4096];
         if (!joinPath(path, sizeof(path), ocha_data_dir(env), entry.c_str())) return OCHA_DECLINED;
         auto f = openBinary(path, "rb");

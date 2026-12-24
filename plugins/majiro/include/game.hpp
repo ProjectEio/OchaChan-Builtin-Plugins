@@ -109,6 +109,26 @@ struct Game : Reader<Player, Archive, Game, Saves, Mixer, Display> {
         saveName = "majiro-v2";
         if (!arc.scan(ocha_data_dir(h)))
             return ocha_index_only(h, "Majiro 没有有效的 MJO 剧本");
+        auto findTitleBase = [&]() {
+            const string root = lower(arc.root);
+            for (const char *prefix : {root.c_str(), ""}) {
+                if (prefix != root.c_str() && root.empty())
+                    continue;
+                for (const char *ext : {".png", ".jpg", ".jpeg", ".webp"}) {
+                    string leaf = string("title_base") + ext;
+                    string target = string(prefix) + leaf;
+                    const char *list = ocha_list_files(h, leaf.c_str());
+                    char file[4096];
+                    while (ocha_next_path(&list, file, sizeof(file)) > 0) {
+                        if (lower(file) == target && ocha_valid_path(file)) {
+                            ocha_set(h, OCHA_FIELD_COVER, file);
+                            return;
+                        }
+                    }
+                }
+            }
+        };
+        findTitleBase();
         const string path = ocha_data_dir(h);
         ocha_set(h, OCHA_FIELD_RUNTIME, "Majiro");
         if (arc.multiple)

@@ -14,6 +14,7 @@ struct Runtime : ocha::retro::Player {
             if (bytes.size() < 64 || memcmp(bytes.data() + 8, header, sizeof(header)) ||
                 text.find("IDAT") == text.npos || text.find("IEND") == text.npos)
                 return OCHA_DECLINED;
+            ocha_set(env, OCHA_FIELD_COVER, file);
         } else {
             size_t lua = text.find("\n__lua__");
             if (!text.starts_with("pico-8 cartridge") || lua == text.npos ||

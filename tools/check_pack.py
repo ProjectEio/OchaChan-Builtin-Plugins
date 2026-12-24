@@ -105,8 +105,7 @@ def main():
         player = source / "src/player.hpp"
         media = player.is_file() and "ocha::media::Player" in player.read_text(encoding="utf-8-sig")
         native = not media and native_player(key)
-        for name in ("singleFiles", "zipFiles"):
-            hints.extend("." + ext.strip() for ext in fields.get(name, "").split(",") if ext.strip())
+        hints.extend("." + ext.strip() for ext in fields.get("archives", "").split(",") if ext.strip())
         web = (source / 'src/web.hpp').is_file()
         if web:
             hints.extend(('.html', '.htm'))

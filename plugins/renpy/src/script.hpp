@@ -119,6 +119,27 @@ struct RenPy : Story {
             }
         }
     }
+    void configure(ocha_session h, const Resources &arc, const string &entry, string &,
+                   string &cover, string &) {
+        const string root = rootPrefix(entry);
+        const string roots[] = {root, ""};
+        for (const auto &r : roots) {
+            if (&r != &roots[0] && r == root)
+                continue;
+            for (const char *name : {"gui/main_menu", "game/gui/main_menu"}) {
+                for (const char *ext : {".png", ".jpg", ".jpeg", ".webp"}) {
+                    string cand = r + name + ext;
+                    if (auto it = arc.files.find(cand);
+                        it != arc.files.end() && !it->second.unpack && !it->second.offset &&
+                        ocha_valid_path(cand.c_str())) {
+                        cover = cand;
+                        ocha_set(h, OCHA_FIELD_COVER, cover.c_str());
+                        return;
+                    }
+                }
+            }
+        }
+    }
     string initialLabel() const override { return "start"; }
     static bool menuItem(const string &s) {
         return s.size() > 3 && (s.front() == '"' || s.front() == '\'') && s.back() == ':';

@@ -65,11 +65,22 @@ struct WebGAL : Story {
                 title = name;
                 ocha_set(h, OCHA_FIELD_TITLE, title.c_str());
             }
-            cover = resourceName(webgalConfig(arc, cfgPath, "Title_img"));
-            if (!cover.empty() && !arc.find(cover)) {
-                string cand = rootPrefix(entry) + "game/background/" + cover;
-                if (arc.find(cand))
-                    cover = cand;
+            auto rawCover = resourceName(webgalConfig(arc, cfgPath, "Title_img"));
+            cover.clear();
+            auto isImage = [](const string &p) {
+                return p.ends_with(".png") || p.ends_with(".jpg") || p.ends_with(".jpeg") ||
+                       p.ends_with(".webp");
+            };
+            if (!rawCover.empty() && isImage(rawCover) && ocha_valid_path(rawCover.c_str())) {
+                const string root = rootPrefix(entry);
+                for (const string &cand :
+                     {root + rawCover, root + "game/background/" + rawCover, rawCover}) {
+                    if (ocha_valid_path(cand.c_str()) && arc.files.contains(cand)) {
+                        cover = cand;
+                        ocha_set(h, OCHA_FIELD_COVER, cover.c_str());
+                        break;
+                    }
+                }
             }
             theme = resourceName(webgalConfig(arc, cfgPath, "Title_bgm"));
             if (!theme.empty() && !arc.find(theme)) {

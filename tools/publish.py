@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
 REPO = 'ProjectEio/OchaChan-Builtin-Plugins'
 STORE = 'ProjectEio/OchanChan-Plugin'
@@ -66,6 +67,15 @@ def submit(tag, body):
              f'官方插件发行包 https://github.com/{REPO}/releases/tag/{tag}\n\n由上游核对签名、版本与吊销记录后发布。'))
 
 
+def build_bundle(folder, files):
+    """Pack verified .ocha packages into one zip for embedding in host Releases."""
+    bundle = folder / 'builtin-plugins.zip'
+    with ZipFile(bundle, 'w', ZIP_DEFLATED) as archive:
+        for file in files:
+            archive.write(file, file.name)
+    return bundle
+
+
 def release(tag, folder):
     if gh('api', f'repos/{REPO}/commits/main', '--jq', '.sha') != git_head():
         raise RuntimeError('Publish from the pushed source commit')
@@ -73,16 +83,19 @@ def release(tag, folder):
         raise RuntimeError('Commit the release sources first')
     subprocess.run([sys.executable, '-B', 'tools/packages.py', folder], check=True)
     files = sorted(folder.glob('*.ocha'))
+    bundle = build_bundle(folder, files)
+    assets = [*files, bundle]
     print(gh('release', 'create', tag, '-R', REPO, '--draft', '--target', git_head(),
              '--title', f'Ocha Chan {tag} · {len(files)} 个官方插件',
              '--notes', f'从 [插件商店](https://github.com/{STORE}) 安装，或下载单个 .ocha 文件导入。'
+             f'整合包 `builtin-plugins.zip` 供宿主 Release 内置。'
              '适用于 Android 14 及以上 ARM64 设备，ABI 8。插件不含游戏文件。'))
-    gh('release', 'upload', tag, '-R', REPO, *map(str, files))
+    gh('release', 'upload', tag, '-R', REPO, *map(str, assets))
     release_id = gh('release', 'view', tag, '-R', REPO, '--json', 'databaseId', '--jq', '.databaseId')
     pages = json.loads(gh('api', '--paginate', '--slurp',
                           f'repos/{REPO}/releases/{release_id}/assets?per_page=100'))
     actual = {a['name']: a['digest'] for page in pages for a in page if a['state'] == 'uploaded'}
-    expected = {f.name: 'sha256:' + hashlib.sha256(f.read_bytes()).hexdigest() for f in files}
+    expected = {f.name: 'sha256:' + hashlib.sha256(f.read_bytes()).hexdigest() for f in assets}
     if actual != expected:
         raise RuntimeError('Draft assets differ from the verified packages')
     print(gh('release', 'edit', tag, '-R', REPO, '--draft=false', '--latest'))

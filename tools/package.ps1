@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Offline, [switch]$HostOnly, [switch]$Preview)
+param([switch]$Offline, [switch]$HostOnly, [switch]$Preview, [switch]$BundlePlugins)
 $ErrorActionPreference = 'Stop'
 if ($Preview -and $env:OCHA_SIGNING_DIR) { throw 'Preview builds use a development signature. Unset OCHA_SIGNING_DIR.' }
 $root = Split-Path -Parent $PSScriptRoot
@@ -31,6 +31,15 @@ try {
     if ($LASTEXITCODE) { throw 'Flutter dependencies failed' }
     python -B tools/build.py
     if ($LASTEXITCODE) { throw 'Native build failed' }
+    if ($BundlePlugins) {
+        if ($Offline -and -not (Test-Path -LiteralPath 'build/builtin_plugins/builtin_plugins.zip')) {
+            throw 'Offline bundle build requires build/builtin_plugins/builtin_plugins.zip'
+        }
+        if (-not $Offline) {
+            python -B tools/fetch_builtin.py
+            if ($LASTEXITCODE) { throw 'Failed to fetch builtin plugin bundle' }
+        }
+    }
     if ($Preview) {
         $define = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('OCHA_PREVIEW=true'))
         $flags += @('-PochaPreview=true', "-Pdart-defines=$define")
@@ -47,7 +56,9 @@ try {
     New-Item -ItemType Directory -Path (Split-Path -Parent $output) -Force | Out-Null
     Copy-Item -LiteralPath $apk -Destination $output
     if ($HostOnly -or $Preview) {
-        python -B tools/check_pack.py --host-only --apk $output
+        $checkArgs = @('--host-only', '--apk', $output)
+        if ($BundlePlugins) { $checkArgs += '--expect-builtin' }
+        python -B tools/check_pack.py @checkArgs
         if ($LASTEXITCODE) { throw 'ARM64 host verification failed' }
         Get-Item -LiteralPath $output | Select-Object FullName, Length
         return

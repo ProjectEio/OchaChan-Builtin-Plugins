@@ -57,10 +57,12 @@ def verify_plugin(key, file, built):
     return fields
 
 
-def verify_host(path):
+def verify_host(path, *, expect_builtin=False):
     with ZipFile(path) as apk:
         required = {f'lib/arm64-v8a/lib{lib}.so' for lib in
                     ('ocha', 'ocha_import', 'vorbis', 'lzma')}
+        if expect_builtin:
+            required.add('assets/builtin_plugins.zip')
         if apk.testzip() or required - set(apk.namelist()):
             raise ValueError('APK failed integrity or native library checks')
 
@@ -69,10 +71,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--apk', type=Path, default=dist / 'Ocha.apk')
     parser.add_argument('--host-only', action='store_true')
+    parser.add_argument('--expect-builtin', action='store_true')
     args = parser.parse_args()
-    verify_host(args.apk)
+    verify_host(args.apk, expect_builtin=args.expect_builtin)
     if args.host_only:
-        print('Verified ARM64 host native libraries')
+        print('Verified ARM64 host native libraries' + (' and builtin plugins bundle' if args.expect_builtin else ''))
         return
     keys = ALL_ENGINES
     built = {key: OUT / 'plugins' / (key + '.so') for key in keys}

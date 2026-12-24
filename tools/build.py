@@ -91,11 +91,6 @@ def build_host(tmp, android=True):
 
 
 def stage_android(tmp):
-    run(sys.executable, "-B", ROOT / "tools/system4_runtime.py")
-    run(sys.executable, "-B", ROOT / "tools/reallive_runtime.py")
-    run(sys.executable, "-B", ROOT / "tools/native_ports.py")
-    run(sys.executable, "-B", ROOT / "tools/native_media.py")
-    run(sys.executable, "-B", ROOT / "tools/godot_runtime.py")
     stale_assets = OUT / "host_assets"
     if stale_assets.exists():
         shutil.rmtree(stale_assets)

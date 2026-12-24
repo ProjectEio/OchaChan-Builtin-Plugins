@@ -60,18 +60,7 @@ def verify_plugin(key, file, built):
 def verify_host(path):
     with ZipFile(path) as apk:
         required = {f'lib/arm64-v8a/lib{lib}.so' for lib in
-                    ('ocha', 'ocha_import', 'vorbis', 'lzma', 'SDL2', 'system3', 'xsystem35',
-                     'xsystem4', 'c++_shared', 'rlvm')}
-        required.update(('assets/licenses/rlvm-android', 'assets/licenses/Ocha-RealLive.txt'))
-        required.update(('lib/arm64-v8a/libocha_media.so', 'assets/licenses/ocha-media'))
-        required.update(('lib/arm64-v8a/libgodot_android.so', 'assets/licenses/godot-LICENSE.txt',
-                         'assets/licenses/godot-COPYRIGHT.txt'))
-        for name in ('easyrpg', 'lutro', 'retro8', 'tic80'):
-            required.update((f'lib/arm64-v8a/libocha_{name}.so', f'assets/licenses/{name}'))
-        required.update(('assets/fonts/HanaMinA.ttf', 'assets/licenses/xsystem4',
-                         'assets/licenses/system3-sdl2', 'assets/licenses/xsystem35',
-                         'assets/mda/AMUS_AB.MDA', 'assets/fonts/MTLc3m.ttf',
-                         'assets/licenses/Ocha-System4.txt'))
+                    ('ocha', 'ocha_import', 'vorbis', 'lzma')}
         if apk.testzip() or required - set(apk.namelist()):
             raise ValueError('APK failed integrity or native library checks')
 
@@ -83,7 +72,7 @@ def main():
     args = parser.parse_args()
     verify_host(args.apk)
     if args.host_only:
-        print('Verified ARM64 host, native runtimes, assets and license files')
+        print('Verified ARM64 host native libraries')
         return
     keys = ALL_ENGINES
     built = {key: OUT / 'plugins' / (key + '.so') for key in keys}

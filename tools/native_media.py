@@ -57,7 +57,7 @@ def build(platform="android", work=None, *, target=None, notice=None, builder="n
         flags += ["-static", "-static-libgcc", "-static-libstdc++"]
         libs += ["-lws2_32", "-lbcrypt", "-lsecur32", "-luser32", "-lole32"]
     env = dict(os.environ, PATH=str(compiler.parent) + os.pathsep + os.environ["PATH"])
-    subprocess.run([compiler, *flags, "-I", stage / "include", "-I", BASE / "plugins/shared",
+    subprocess.run([compiler, *flags, "-I", stage / "include", "-I", BASE / "tools/media",
                     BASE / "tools/media/decoder.cpp", *extra, "-L", stage / "lib", *libs, "-o", target],
                    env=env, check=True)
     if android or notice is not None:

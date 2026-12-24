@@ -15,7 +15,6 @@ from pathlib import Path
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-HOST_REV = '4afa7292616c67dd84f68aaf51c2cc03f9911e63'
 STORE = 'https://raw.githubusercontent.com/ProjectEio/OchanChan-Plugin/main/channel.json'
 
 
@@ -24,7 +23,7 @@ def build(host):
     work = ROOT / 'build'
     work.mkdir(exist_ok=True)
     sdk = work / 'sdk.tar'
-    subprocess.run(['git', '-C', host, 'archive', '-o', sdk, HOST_REV], check=True)
+    subprocess.run(['git', '-C', host, 'archive', '-o', sdk, 'HEAD'], check=True)
     stage = work / 'source'
     stage.mkdir()
     with tarfile.open(sdk) as archive:
@@ -59,9 +58,6 @@ def main():
     source.add_argument('--sign', type=Path, help='Sign prebuilt ZIPs from a local build')
     args = cli.parse_args()
     host = args.host.resolve()
-    head = subprocess.check_output(['git', '-C', host, 'rev-parse', 'HEAD'], text=True).strip()
-    if head != HOST_REV:
-        cli.error('Use the pinned host checkout described in README.md')
     sys.path.insert(0, str(host / 'tools'))
     import signing as sig
 

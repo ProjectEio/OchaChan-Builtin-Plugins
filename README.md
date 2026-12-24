@@ -18,7 +18,7 @@ python -B tools/build.py --plugin <id>   # 或 --plugin all
 需 JDK 21、Python 3.14 及对应 NDK。`official.cert` 为公开证书，私钥仅在本机使用。
 
 ```powershell
-git clone --branch v1.0.2 --depth 1 https://github.com/ProjectEio/OchaChan.git host
+git clone --depth 1 https://github.com/ProjectEio/OchaChan.git host
 python -m pip install cryptography==50.0.2
 $env:OCHA_SIGNING_DIR = Join-Path $HOME '.ocha-chan/release'
 python tools/packages.py dist/v1.0.1 --build

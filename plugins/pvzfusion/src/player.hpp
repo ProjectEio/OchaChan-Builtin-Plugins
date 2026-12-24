@@ -43,11 +43,29 @@ struct Player {
             return ocha_index_only(env, "融合版的 Unity 构建版本不匹配");
         ocha_set(env, OCHA_FIELD_VERSION, "4.2");
         ocha_set(env, OCHA_FIELD_FORMAT, "Unity 2022.3.62f1c1 · IL2CPP v31");
-        if (!ocha_lib_path(env,"libmain.so") || !ocha_lib_path(env,"libunity.so") ||
-            !ocha_lib_path(env,"libil2cpp.so"))
-            return ocha_index_only(env, "请安装含融合版 4.2 Unity 运行库的 OchaChan 安卓宿主");
+        const char *pluginDir = ocha_plugin_dir(env);
+        if (!pluginDir || !*pluginDir)
+            return ocha_index_only(env, "请安装完整的 pvzfusion 插件包");
+        const char *const runtimes[] = {
+            "libmain.so",
+            "libunity.so",
+            "libil2cpp.so",
+            "android/player.properties",
+            "android/classes.dex",
+            "android/resources.apk",
+            "android/assets/fusion.default",
+        };
+        for (const char *rel : runtimes) {
+            char lib[4096];
+            if (!runtime::joinPath(lib, sizeof(lib), pluginDir, rel))
+                return ocha_index_only(env, "插件路径过长");
+            auto *f = runtime::openBinary(lib, "rb");
+            if (!f)
+                return ocha_index_only(env, "pvzfusion 插件缺少内置 Unity 运行库，请安装完整插件包");
+            std::fclose(f);
+        }
         char delta[4096], header[8]{};
-        if (!runtime::joinPath(delta, sizeof(delta), ocha_plugin_dir(env), "assets/fusion42.dat") ||
+        if (!runtime::joinPath(delta, sizeof(delta), pluginDir, "assets/fusion42.dat") ||
             runtime::readFileAt(delta, 0, header, sizeof(header)) != sizeof(header) ||
             std::memcmp(header, "OCHA4F01", sizeof(header)))
             return ocha_index_only(env, "请安装含本地 4.2 着色器转换数据的 pvzfusion.zip");

@@ -89,18 +89,14 @@ def validate_entry(entry, seen):
         raise ValueError(f'Invalid or duplicate file name: {name}')
     if entry.compress_type not in (0, 8) or entry.flag_bits & 1 or (entry.external_attr >> 16) & 0xf000 == 0xa000:
         raise ValueError(f'Invalid plugin entry: {name}')
-    if name != 'ocha.ini' and not name.startswith('assets/') and not name.endswith('.so'):
-        raise ValueError(f'Unsupported plugin file: {name}')
+    if name == '.ocha-proof':
+        raise ValueError(f'Reserved plugin entry: {name}')
     seen.add(name.lower())
 
 
 def describe(payload):
-    if len(payload) > 40 << 20:
-        raise ValueError('Plugin ZIP is too large')
     with ZipFile(io.BytesIO(payload)) as archive:
         entries = archive.infolist()
-        if len(entries) > 512 or sum(e.file_size for e in entries) > 32 << 20:
-            raise ValueError('Expanded plugin is too large')
         files = {}
         seen = set()
         for entry in entries:

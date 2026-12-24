@@ -1,7 +1,5 @@
 package dev.ocha;
 
-import android.content.res.AssetManager;
-
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
@@ -11,6 +9,9 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -20,6 +21,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.IntConsumer;
+import java.util.zip.CRC32;
 import java.util.zip.InflaterInputStream;
 
 /** Reconstruct Unity's private, uncompressed Android expansion in one sequential pass. */
@@ -168,7 +170,7 @@ final class FusionArchive {
         throw new IOException("资源文件名过长");
     }
 
-    private static void expand(DataInputStream in, File game, AssetManager assets, OutputStream out,
+    private static void expand(DataInputStream in, File game, File defaultResources, OutputStream out,
                                int total, IntConsumer progress) throws IOException {
         byte[] temp = new byte[BUFFER];
         try (FileInputStream bundle = new FileInputStream(GameFiles.below(game, "data.unity3d"))) {
@@ -187,7 +189,7 @@ final class FusionArchive {
                 if (op == 4 || op == 5) {
                     try (InputStream src = op == 4
                             ? new FileInputStream(GameFiles.below(game, fileName(in)))
-                            : assets.open("fusion.default")) {
+                            : new FileInputStream(defaultResources)) {
                         copy(src, out, length, temp);
                         require(src.read() == -1);
                     }
@@ -231,7 +233,7 @@ final class FusionArchive {
         return java.nio.ByteBuffer.allocate(expected.length + 8).put(expected).putLong(file.lastModified()).array();
     }
 
-    static void build(File recipe, File bundleDir, AssetManager assets, File archive,
+    static void build(File recipe, File bundleDir, File defaultResources, File archive,
                       IntConsumer progress) throws IOException {
         File dir = archive.getParentFile();
         File temporary = new File(dir, "data.next");
@@ -253,7 +255,10 @@ final class FusionArchive {
             // An interrupted write, stale marker, or a changed archive of
             // the same size must not be treated as a completed install.
             if (archive.isFile() && archive.length() == size && marker.length() == expected.length + 8
-                    && Arrays.equals(Files.readAllBytes(marker.toPath()), stamp(expected, archive))) return;
+                    && Arrays.equals(Files.readAllBytes(marker.toPath()), stamp(expected, archive))) {
+                normalizeSerializedVersion(archive, "2022.3.62f1c1", "2022.3.62f1");
+                return;
+            }
             if (dir.getUsableSpace() < size + 64L * 1024 * 1024) {
                 throw new IOException("首次转换需要约 1.3 GB 可用存储空间");
             }
@@ -263,7 +268,7 @@ final class FusionArchive {
                         new BufferedInputStream(new InflaterInputStream(input), BUFFER));
                      FileOutputStream file = new FileOutputStream(temporary);
                      OutputStream output = new BufferedOutputStream(new DigestOutputStream(file, hash), BUFFER)) {
-                    expand(plan, bundleDir, assets, output, size, progress);
+                    expand(plan, bundleDir, defaultResources, output, size, progress);
                     output.flush();
                     file.getFD().sync();
                 }
@@ -273,10 +278,266 @@ final class FusionArchive {
                         StandardCopyOption.REPLACE_EXISTING);
                 Files.move(nextMarker.toPath(), marker.toPath(), StandardCopyOption.ATOMIC_MOVE,
                         StandardCopyOption.REPLACE_EXISTING);
+                normalizeSerializedVersion(archive, "2022.3.62f1c1", "2022.3.62f1");
             } finally {
                 Files.deleteIfExists(temporary.toPath());
                 Files.deleteIfExists(nextMarker.toPath());
             }
         }
+    }
+
+    /**
+     * Rewrites Unity SerializedFile v22 version strings inside uncompressed OBB
+     * entries in place (e.g. "2022.3.62f1c1" -> "2022.3.62f1") while preserving
+     * dataOffset and updating entry CRC32s. Safe and idempotent on cache hits.
+     */
+    static void normalizeSerializedVersion(File obb, String fromVersion, String toVersion) throws IOException {
+        byte[] oldVer = (fromVersion + "\0").getBytes(StandardCharsets.US_ASCII);
+        byte[] newVer = (toVersion + "\0").getBytes(StandardCharsets.US_ASCII);
+        if (newVer.length > oldVer.length) throw new IOException("目标版本字符串过长");
+        try (RandomAccessFile raf = new RandomAccessFile(obb, "rw")) {
+            long fileLen = raf.length();
+            int scanLen = (int) Math.min(fileLen, 65558);
+            byte[] tail = new byte[scanLen];
+            raf.seek(fileLen - scanLen);
+            raf.readFully(tail);
+            int eocd = -1;
+            for (int i = scanLen - 22; i >= 0; --i) {
+                if (tail[i] == 0x50 && tail[i + 1] == 0x4b && tail[i + 2] == 0x05 && tail[i + 3] == 0x06) {
+                    int commentLen = (tail[i + 20] & 0xff) | ((tail[i + 21] & 0xff) << 8);
+                    if (i + 22 + commentLen == scanLen) {
+                        eocd = i;
+                        break;
+                    }
+                }
+            }
+            require(eocd >= 0);
+            ByteBuffer eocdBuf = ByteBuffer.wrap(tail, eocd, 22).slice().order(ByteOrder.LITTLE_ENDIAN);
+            int totalEntries = eocdBuf.getShort(10) & 0xffff;
+            long cdSize = eocdBuf.getInt(12) & 0xffffffffL;
+            long cdOffset = eocdBuf.getInt(16) & 0xffffffffL;
+            require(cdOffset + cdSize <= fileLen && cdSize <= 4 * 1024 * 1024);
+            byte[] cd = new byte[(int) cdSize];
+            raf.seek(cdOffset);
+            raf.readFully(cd);
+            ByteBuffer cdBuf = ByteBuffer.wrap(cd).order(ByteOrder.LITTLE_ENDIAN);
+            int pos = 0;
+            boolean dirty = false;
+            byte[] ioBuf = new byte[262144];
+            for (int i = 0; i < totalEntries; ++i) {
+                require(pos + 46 <= cd.length && cdBuf.getInt(pos) == 0x02014b50);
+                int method = cdBuf.getShort(pos + 10) & 0xffff;
+                long compSize = cdBuf.getInt(pos + 20) & 0xffffffffL;
+                long uncompSize = cdBuf.getInt(pos + 24) & 0xffffffffL;
+                int nameLen = cdBuf.getShort(pos + 28) & 0xffff;
+                int extraLen = cdBuf.getShort(pos + 30) & 0xffff;
+                int commentLen = cdBuf.getShort(pos + 32) & 0xffff;
+                long localOff = cdBuf.getInt(pos + 42) & 0xffffffffL;
+                int entryPos = pos;
+                pos += 46 + nameLen + extraLen + commentLen;
+                if (method != 0 || compSize != uncompSize || uncompSize < 0x48) continue;
+                byte[] lfh = new byte[30];
+                raf.seek(localOff);
+                raf.readFully(lfh);
+                ByteBuffer lfhBuf = ByteBuffer.wrap(lfh).order(ByteOrder.LITTLE_ENDIAN);
+                require(lfhBuf.getInt(0) == 0x04034b50);
+                int lName = lfhBuf.getShort(26) & 0xffff;
+                int lExtra = lfhBuf.getShort(28) & 0xffff;
+                long dataStart = localOff + 30 + lName + lExtra;
+                if (dataStart + uncompSize > fileLen) continue;
+                byte[] head = new byte[0x48];
+                raf.seek(dataStart);
+                raf.readFully(head);
+                if (matchesAt(head, 0x30, newVer)) {
+                    if (matchesEntryName(cd, entryPos, nameLen, "assets/bin/Data/globalgamemanagers")) {
+                        ByteBuffer hdr = ByteBuffer.wrap(head).order(ByteOrder.BIG_ENDIAN);
+                        int metaLen = hdr.getInt(0x14);
+                        long fileSize = hdr.getLong(0x18);
+                        long dataOff = hdr.getLong(0x20);
+                        byte[] metaBlock = new byte[(int) dataOff];
+                        raf.seek(dataStart);
+                        raf.readFully(metaBlock);
+                        if (stripChinaBuildSettings(raf, dataStart, dataOff, fileSize, metaBlock, newVer)) {
+                            updateEntryCrc(raf, localOff, cdBuf, entryPos, dataStart, uncompSize, dataOff, metaBlock, ioBuf);
+                            dirty = true;
+                        }
+                    }
+                    continue;
+                }
+                if (!matchesAt(head, 0x30, oldVer)) continue;
+                ByteBuffer hdr = ByteBuffer.wrap(head).order(ByteOrder.BIG_ENDIAN);
+                int ver = hdr.getInt(0x08);
+                int metaLen = hdr.getInt(0x14);
+                long fileSize = hdr.getLong(0x18);
+                long dataOff = hdr.getLong(0x20);
+                if (ver != 22 || fileSize != uncompSize || dataOff > uncompSize || 0x30L + metaLen > dataOff) {
+                    throw new IOException("不支持的 SerializedFile 头");
+                }
+                byte[] metaBlock = new byte[(int) dataOff];
+                raf.seek(dataStart);
+                raf.readFully(metaBlock);
+                byte[] rewritten = rewriteSerializedHeader(metaBlock, metaLen, dataOff, fileSize, oldVer, newVer);
+                raf.seek(dataStart);
+                raf.write(rewritten);
+                if (matchesEntryName(cd, entryPos, nameLen, "assets/bin/Data/globalgamemanagers")) {
+                    stripChinaBuildSettings(raf, dataStart, dataOff, fileSize, rewritten, newVer);
+                }
+                updateEntryCrc(raf, localOff, cdBuf, entryPos, dataStart, uncompSize, dataOff, rewritten, ioBuf);
+                dirty = true;
+            }
+            if (dirty) {
+                raf.seek(cdOffset);
+                raf.write(cd);
+                raf.getFD().sync();
+            }
+        }
+    }
+
+    private static void updateEntryCrc(
+            RandomAccessFile raf, long localOff, ByteBuffer cdBuf, int entryPos,
+            long dataStart, long uncompSize, long dataOff, byte[] metaBlock, byte[] ioBuf) throws IOException {
+        CRC32 crc = new CRC32();
+        crc.update(metaBlock);
+        raf.seek(dataStart + dataOff);
+        long remaining = uncompSize - dataOff;
+        while (remaining > 0) {
+            int n = raf.read(ioBuf, 0, (int) Math.min(ioBuf.length, remaining));
+            require(n > 0);
+            crc.update(ioBuf, 0, n);
+            remaining -= n;
+        }
+        int crcVal = (int) crc.getValue();
+        raf.seek(localOff + 14);
+        raf.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(crcVal).array());
+        cdBuf.putInt(entryPos + 16, crcVal);
+    }
+
+    private static boolean matchesEntryName(byte[] cd, int entryPos, int nameLen, String target) {
+        byte[] expected = target.getBytes(StandardCharsets.UTF_8);
+        if (nameLen != expected.length) return false;
+        return matchesAt(cd, entryPos + 46, expected);
+    }
+
+    /**
+     * Removes the Unity China-only BuildSettings trailing string field between
+     * m_AuthToken and m_GraphicsAPIs and trims m_Version to the international tag.
+     */
+    private static boolean stripChinaBuildSettings(
+            RandomAccessFile raf, long dataStart, long dataOff, long fileSize, byte[] rewrittenMeta, byte[] newVer)
+            throws IOException {
+        ByteBuffer hdr = ByteBuffer.wrap(rewrittenMeta).order(ByteOrder.BIG_ENDIAN);
+        int metaLen = hdr.getInt(0x14);
+        ByteBuffer le = ByteBuffer.wrap(rewrittenMeta).order(ByteOrder.LITTLE_ENDIAN);
+        int cursor = 0x30 + newVer.length;
+        int typeCount = le.getInt(cursor + 5);
+        cursor += 9;
+        for (int t = 0; t < typeCount; ++t) {
+            int classId = le.getInt(cursor);
+            cursor += 7;
+            if (classId == 114) cursor += 16;
+            cursor += 16;
+        }
+        int ocPos = cursor;
+        int objCount = le.getInt(ocPos);
+        int objs = (ocPos + 4 + 3) & ~3;
+        for (int i = 0; i < objCount; ++i) {
+            int entry = objs + i * 24;
+            long pathId = le.getLong(entry);
+            if (pathId != 11) continue;
+            long byteStart = le.getLong(entry + 8);
+            int byteSize = le.getInt(entry + 16);
+            if (byteSize != 224 && byteSize != 204 || byteStart + byteSize > fileSize) return false;
+            long absObj = dataStart + dataOff + byteStart;
+            byte[] bs = new byte[byteSize];
+            raf.seek(absObj);
+            raf.readFully(bs);
+            ByteBuffer bsb = ByteBuffer.wrap(bs).order(ByteOrder.LITTLE_ENDIAN);
+            // Only patch the exact Unity China BuildSettings layout (m_AuthToken at 0x70..0xc4, m_GraphicsAPIs at 0xd8).
+            if (bsb.getInt(0x5c) == 13 && matchesAt(bs, 0x60, "2022.3.62f1c1".getBytes(StandardCharsets.US_ASCII))
+                    && bsb.getInt(0xc4) == 14 && bsb.getInt(0xd8) == 1 && bsb.getInt(0xdc) == 11) {
+                // "2022.3.62f1" (11 chars) aligns to 12 bytes (ends at 0x6c), 4 bytes shorter than "2022.3.62f1c1" (16 bytes).
+                byte[] patched = new byte[200];
+                System.arraycopy(bs, 0, patched, 0, 0x6c);
+                ByteBuffer.wrap(patched).order(ByteOrder.LITTLE_ENDIAN).putInt(0x5c, 11);
+                patched[0x6b] = 0;
+                System.arraycopy(bs, 0x70, patched, 0x6c, 0xc4 - 0x70);
+                System.arraycopy(bs, 0xd8, patched, 0xc0, 8);
+                raf.seek(absObj);
+                raf.write(patched);
+                // Update BuildSettings byteSize in metadata table (both in-memory for CRC and on disk).
+                le.putInt(entry + 16, patched.length);
+                raf.seek(dataStart + entry + 16);
+                raf.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(patched.length).array());
+                require(0x30 + metaLen <= dataOff);
+                return true;
+            }
+            // Handle the intermediate 204-byte layout if a cached OBB already stripped the CN string.
+            if (byteSize == 204 && bsb.getInt(0x5c) == 11
+                    && matchesAt(bs, 0x60, "2022.3.62f1".getBytes(StandardCharsets.US_ASCII))
+                    && bsb.getInt(0x6c) == 0 && bsb.getInt(0x70) == 80
+                    && bsb.getInt(0xc4) == 1 && bsb.getInt(0xc8) == 11) {
+                byte[] patched = new byte[200];
+                System.arraycopy(bs, 0, patched, 0, 0x6c);
+                System.arraycopy(bs, 0x70, patched, 0x6c, 0xc4 - 0x70);
+                System.arraycopy(bs, 0xc4, patched, 0xc0, 8);
+                raf.seek(absObj);
+                raf.write(patched);
+                le.putInt(entry + 16, patched.length);
+                raf.seek(dataStart + entry + 16);
+                raf.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(patched.length).array());
+                require(0x30 + metaLen <= dataOff);
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+
+    private static boolean matchesAt(byte[] data, int offset, byte[] needle) {
+        if (offset + needle.length > data.length) return false;
+        for (int i = 0; i < needle.length; ++i) {
+            if (data[offset + i] != needle[i]) return false;
+        }
+        return true;
+    }
+
+    private static byte[] rewriteSerializedHeader(
+            byte[] buf, int metaLen, long dataOff, long fileSize, byte[] oldVer, byte[] newVer) throws IOException {
+        ByteBuffer le = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
+        int cursor = 0x30 + oldVer.length;
+        int enableTypeTree = buf[cursor + 4] & 0xff;
+        int typeCount = le.getInt(cursor + 5);
+        require(enableTypeTree == 0 && typeCount >= 0 && typeCount < 100000);
+        cursor += 9;
+        for (int t = 0; t < typeCount; ++t) {
+            int classId = le.getInt(cursor);
+            cursor += 7;
+            if (classId == 114) cursor += 16;
+            cursor += 16;
+        }
+        int ocPos = cursor;
+        int oldObjs = (ocPos + 4 + 3) & ~3;
+        long pathId = le.getLong(oldObjs);
+        long byteStart = le.getLong(oldObjs + 8);
+        long byteSize = le.getInt(oldObjs + 16) & 0xffffffffL;
+        require(byteStart == 0 && pathId > 0 && byteSize > 0 && byteSize <= fileSize);
+
+        int middleLen = (ocPos + 4) - (0x30 + oldVer.length);
+        int newOcEnd = 0x30 + newVer.length + middleLen;
+        int newObjs = (newOcEnd + 3) & ~3;
+        int restLen = (0x30 + metaLen) - oldObjs;
+        int newMetaLen = newVer.length + middleLen + (newObjs - newOcEnd) + restLen;
+        require(0x30 + newMetaLen <= dataOff);
+
+        byte[] out = new byte[(int) dataOff];
+        System.arraycopy(buf, 0, out, 0, 0x30);
+        ByteBuffer.wrap(out).order(ByteOrder.BIG_ENDIAN).putInt(0x14, newMetaLen);
+        int w = 0x30;
+        System.arraycopy(newVer, 0, out, w, newVer.length);
+        w += newVer.length;
+        System.arraycopy(buf, 0x30 + oldVer.length, out, w, middleLen);
+        w = newObjs;
+        System.arraycopy(buf, oldObjs, out, w, restLen);
+        return out;
     }
 }

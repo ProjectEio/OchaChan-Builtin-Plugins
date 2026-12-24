@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ProjectEio/OchaChan
-          ref: dfe3de9d51b32b0c34928ce21589f166e74f4642
+          ref: 66f9542407f98a70f82ba3e0f6733bdecc87684a
           path: host
           persist-credentials: false
           sparse-checkout: |

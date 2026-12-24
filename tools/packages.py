@@ -15,7 +15,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-HOST_REV = 'dfe3de9d51b32b0c34928ce21589f166e74f4642'
+HOST_REV = '66f9542407f98a70f82ba3e0f6733bdecc87684a'
 STORE = 'https://raw.githubusercontent.com/ProjectEio/OchanChan-Plugin/main/channel.json'
 
 

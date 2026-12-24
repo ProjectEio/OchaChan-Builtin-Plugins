@@ -25,18 +25,18 @@ python -B tools/build.py --plugin nekosdk
 需 JDK 21、Python 3.14 及宿主指定的 Android NDK / 编译工具。`official.cert` 为公开证书，签名私钥仅在本机使用。
 
 ```powershell
-git clone --branch v1.0.0 --depth 1 https://github.com/ProjectEio/OchaChan.git host
+git clone --branch v1.0.2 --depth 1 https://github.com/ProjectEio/OchaChan.git host
 python -m pip install cryptography==50.0.2
 $env:OCHA_SIGNING_DIR = Join-Path $HOME '.ocha-chan/release'
-python tools/packages.py dist/v1.0.0 --build
+python tools/packages.py dist/v1.0.1 --build
 ```
 
-已有 ARM64 ZIP 时将 `--build` 改为 `--sign <ZIP目录>`。仅验签：`python tools/packages.py dist/v1.0.0`。
+已有 ARM64 ZIP 时将 `--build` 改为 `--sign <ZIP目录>`。仅验签：`python tools/packages.py dist/v1.0.1`。
 
 ## 发布
 
 ```powershell
-python tools/publish.py v1.0.0 --publish dist/v1.0.0
+python tools/publish.py v1.0.1 --publish dist/v1.0.1
 ```
 
-手动发布 Release 后补交商店 PR：`python tools/publish.py v1.0.0 --submit`。
+手动发布 Release 后补交商店 PR：`python tools/publish.py v1.0.1 --submit`。

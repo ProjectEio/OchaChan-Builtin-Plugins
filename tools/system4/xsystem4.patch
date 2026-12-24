@@ -1,0 +1,621 @@
+--- a/xsystem4/include/reign.h
++++ b/xsystem4/include/reign.h
+@@ -151,6 +151,7 @@
+ 	int bump_mode;
+ 	int bloom_mode;
+ 	int glare_mode;
++	float glare_params[4];
+ 	int fog_mode;
+ 	enum RE_fog_type fog_type;
+ 	float fog_near;
+@@ -221,6 +222,8 @@
+ 	float fps;
+ 	bool use_mag_speed;
+ 	bool motion_blend;
++	bool advance_blend;
++	float fresnel_rate;
+ 	float motion_blend_rate;
+ 	vec3 diffuse;  // color multiplier for meshes, light color for lights
+ 	vec3 ambient;
+--- a/xsystem4/shaders/reign.f.glsl
++++ b/xsystem4/shaders/reign.f.glsl
+@@ -28,7 +28,6 @@
+ #define FOG_LIGHT_SCATTERING 2
+ 
+ #define ENABLE_SPECULAR (ENGINE == REIGN_ENGINE || ENGINE == SEAL_ENGINE)
+-#define ENABLE_LIGHT_SCATTERING (ENGINE == REIGN_ENGINE || ENGINE == SEAL_ENGINE)
+ 
+ #if ENGINE == REIGN_ENGINE
+ 
+@@ -43,9 +42,6 @@
+ uniform dir_light dir_lights[NR_DIR_LIGHTS];
+ uniform float rim_exponent;
+ uniform vec3 rim_color;
+-uniform float fog_near;
+-uniform float fog_far;
+-uniform vec3 fog_color;
+ in vec3 light_dir[NR_DIR_LIGHTS];
+ 
+ uniform vec3 global_ambient;
+@@ -89,11 +85,14 @@
+ 
+ #endif // ENGINE == REIGN_ENGINE
+ 
+-#if ENABLE_LIGHT_SCATTERING
++#if ENGINE != SEAL_ENGINE
++uniform float fog_near;
++uniform float fog_far;
++uniform vec3 fog_color;
++#endif
+ uniform int fog_type;
+ in vec3 ls_ex;
+ in vec3 ls_in;
+-#endif
+ 
+ #if ENABLE_SPECULAR
+ uniform sampler2D specular_texture;
+@@ -144,6 +143,10 @@
+ 
+ uniform vec3 instance_ambient;
+ uniform vec3 diffuse_mod;
++#if ENGINE == TAPIR_ENGINE
++uniform float fresnel_rate;
++uniform vec4 glare_params;
++#endif
+ uniform int diffuse_type;
+ uniform float shadow_darkness;
+ uniform float shadow_bias;
+@@ -247,6 +250,9 @@
+ 			frag_rgb += pow(rim, rim_exponent) * rim_color;
+ 	}
+ 
++#endif
++
++#if ENGINE != SEAL_ENGINE
+ 	// Fog
+ 	if (fog_type == FOG_LINEAR) {
+ 		float fog_denom = fog_far - fog_near;
+@@ -255,11 +261,9 @@
+ 	}
+ #endif
+ 
+-#if ENABLE_LIGHT_SCATTERING
+ 	if (fog_type == FOG_LIGHT_SCATTERING) {
+ 		frag_rgb = frag_rgb * ls_ex + ls_in;
+ 	}
+-#endif
+ 
+ 	// Shadow mapping
+ 	if (shadow_darkness > 0.0 && abs(shadow_frag_pos.w) > 1e-6) {
+@@ -294,5 +298,17 @@
+ 		frag_rgb = mix(frag_rgb, vec3(dot(frag_rgb, vec3(0.299, 0.587, 0.114))), grayscale_rate);
+ #endif
+ 
++#if ENGINE == TAPIR_ENGINE
++	// Mobile approximation of Tapir's grazing reflection and brightness pass.
++	if (fresnel_rate > 0.0) {
++		float rim = 1.0 - clamp(dot(norm, view_dir), 0.0, 1.0);
++		frag_rgb += vec3(fresnel_rate * rim * rim * rim * rim * rim);
++	}
++	if (glare_params.w > 0.0) {
++		float luma = dot(frag_rgb, vec3(0.2126, 0.7152, 0.0722));
++		float highlight = max(luma + glare_params.x, 0.0);
++		frag_rgb += max(glare_params.y * highlight + glare_params.z, 0.0) * glare_params.w * frag_rgb;
++	}
++#endif
+ 	frag_color = vec4(frag_rgb, alpha);
+ }
+--- a/xsystem4/src/3d/3d_internal.h
++++ b/xsystem4/src/3d/3d_internal.h
+@@ -203,6 +203,7 @@
+ 	GLint global_ambient;
+ 	GLint instance_ambient;
+ 	GLint diffuse_mod;
++	GLint fresnel_rate, glare_params;
+ 	struct {
+ 		GLint dir;
+ 		GLint diffuse;
+--- a/xsystem4/src/3d/reign.c
++++ b/xsystem4/src/3d/reign.c
+@@ -130,6 +130,7 @@
+ 		instance->target[i] = -1;
+ 	glm_vec3_one(instance->scale);
+ 	instance->alpha = 1.0f;
++	instance->advance_blend = true;
+ 	glm_vec3_one(instance->diffuse);
+ 	instance->shadow_volume_bone_radius = 0.1f;
+ 	instance->draw_bump = true;
+@@ -926,6 +927,20 @@
+ 	plugin->fog_far = 10.0f;
+ 	glm_vec3_one(plugin->fog_color);
+ 	lit_reset(plugin->light_params);
++	// A scene may enable scattering without providing a separate LS0 record.
++	// Use the renderer's light defaults until the script or archive overrides them.
++	if (version == RE_TAPIR_PLUGIN) {
++		float *lp = plugin->light_params;
++		plugin->ls_beta_r = lp[SEAL_LP_LS_BETA_R];
++		plugin->ls_beta_m = lp[SEAL_LP_LS_BETA_M];
++		plugin->ls_g = lp[SEAL_LP_LS_G];
++		plugin->ls_distance = lp[SEAL_LP_LS_DISTANCE];
++		glm_vec3_copy(lp + SEAL_LP_LS_LIGHT_VEC, plugin->ls_light_dir);
++		plugin->ls_light_dir[2] = -plugin->ls_light_dir[2];
++		glm_vec3_normalize(plugin->ls_light_dir);
++		glm_vec3_copy(lp + SEAL_LP_LS_LIGHT_COLOR, plugin->ls_light_color);
++		glm_vec3_copy(lp + SEAL_LP_LS_SUN_COLOR, plugin->ls_sun_color);
++	}
+ 	gfx_register_reset_callback(re_plugin_on_gl_reset, plugin);
+ 	return plugin;
+ }
+@@ -1048,7 +1063,8 @@
+ 		if (inst->use_mag_speed)
+ 			delta_frame *= plugin->mag_speed;
+ 		bool moved = update_motion(inst->motion, delta_frame);
+-		moved |= update_motion(inst->next_motion, delta_frame);
++		if (inst->advance_blend)
++			moved |= update_motion(inst->next_motion, delta_frame);
+ 		if (moved)
+ 			inst->bones_dirty = true;
+ 
+@@ -1849,7 +1865,7 @@
+ {
+ 	if (!plugin)
+ 		return false;
+-	if (plugin->version == RE_REIGN_PLUGIN) {
++	if (plugin->version < RE_SEAL_PLUGIN) {
+ 		switch (type) {
+ 		case 0: plugin->fog_type = RE_FOG_NONE; return true;
+ 		case 1: plugin->fog_type = RE_FOG_LINEAR; return true;
+@@ -1871,7 +1887,7 @@
+ {
+ 	if (!plugin)
+ 		return 0;
+-	if (plugin->version == RE_REIGN_PLUGIN) {
++	if (plugin->version < RE_SEAL_PLUGIN) {
+ 		switch (plugin->fog_type) {
+ 		case RE_FOG_NONE: return 0;
+ 		case RE_FOG_LINEAR: return 1;
+@@ -2607,6 +2623,10 @@
+ static void load_re_instance(struct RE_plugin *plugin, int slot, struct iarray_reader *r)
+ {
+ 	enum RE_instance_type type = iarray_read(r);
++    if ((unsigned)type > RE_ITYPE_PATH_LINE || type == 5 || type == 7) {
++        r->error = 1;
++        return;
++    }
+ 	char *load_name = load_cstr(r);
+ 	struct RE_instance *inst = plugin ? create_instance(plugin) : NULL;
+ 	if (plugin)
+@@ -2699,6 +2719,10 @@
+ 	}
+ 
+ 	int nr_meshes = iarray_read(r);
++    if (nr_meshes < 0 || (unsigned)nr_meshes > r->size - r->pos) {
++        r->error = 1;
++        return;
++    }
+ 	for (int i = 0; i < nr_meshes; i++) {
+ 		bool hidden = !!iarray_read(r);
+ 		if (inst && inst->model && i < inst->model->nr_meshes)
+@@ -2944,7 +2968,7 @@
+ 	}
+ 
+ 	int saved_nr = iarray_read(r);
+-	if (saved_nr < 0)
++	if (saved_nr < 0 || saved_nr > 65536 || (unsigned)saved_nr > r->size - r->pos)
+ 		return false;
+ 	if (p && saved_nr > p->nr_instances) {
+ 		p->instances = xrealloc_array(p->instances, p->nr_instances, saved_nr, sizeof(struct RE_instance *));
+@@ -2953,6 +2977,7 @@
+ 	for (int i = 0; i < saved_nr; i++) {
+ 		if (iarray_read(r))
+ 			load_re_instance(p, i, r);
+-	}
+-	return true;
+-}
++		if (r->error) return false;
++	}
++	return true;
++}
+--- a/xsystem4/src/3d/renderer.c
++++ b/xsystem4/src/3d/renderer.c
+@@ -389,6 +389,8 @@
+ 	p->global_ambient = glGetUniformLocation(p->program, "global_ambient");
+ 	p->instance_ambient = glGetUniformLocation(p->program, "instance_ambient");
+ 	p->diffuse_mod = glGetUniformLocation(p->program, "diffuse_mod");
++	p->fresnel_rate = glGetUniformLocation(p->program, "fresnel_rate");
++	p->glare_params = glGetUniformLocation(p->program, "glare_params");
+ 	for (int i = 0; i < NR_DIR_LIGHTS; i++) {
+ 		char buf[64];
+ 		sprintf(buf, "dir_lights[%d].dir", i);
+@@ -1145,6 +1147,14 @@
+ 		struct re_program_uniform_cache *uc = re_active_ucache(r);
+ 
+ 		if (!xform_uploaded[variant]) {
++			if (p->fresnel_rate >= 0)
++				glUniform1f(p->fresnel_rate, inst->fresnel_rate);
++			if (p->glare_params >= 0) {
++				if (inst->plugin->glare_mode)
++					glUniform4fv(p->glare_params, 1, inst->plugin->glare_params);
++				else
++					glUniform4f(p->glare_params, 0, 0, 0, 0);
++			}
+ 			if (GFX_UNIFORM_VALID(p->local_transform))
+ 				glUniformMatrix4fv(p->local_transform, 1, GL_FALSE, inst->local_transform[0]);
+ 			if (GFX_UNIFORM_VALID(p->normal_transform))
+@@ -1297,6 +1307,8 @@
+ static void reset_draw_uniforms(struct RE_renderer *r, struct RE_plugin *plugin)
+ {
+ 	struct reign_program *p = re_active_prog(r);
++	if (p->fresnel_rate >= 0) glUniform1f(p->fresnel_rate, 0.f);
++	if (p->glare_params >= 0) glUniform4f(p->glare_params, 0, 0, 0, 0);
+ 	struct re_program_uniform_cache *uc = re_active_ucache(r);
+ 	bool nolighting = lighting_disabled(plugin);
+ 	re_set_u1f(r, p->alpha_mod, RE_U_ALPHA_MOD, &uc->alpha_mod, 1.0f);
+--- a/xsystem4/src/hll/DrawPluginManager.c
++++ b/xsystem4/src/hll/DrawPluginManager.c
+@@ -16,8 +16,22 @@
+ 
+ #include "hll.h"
+ 
+-HLL_WARN_UNIMPLEMENTED(1, int, DrawPluginManager, Load, struct string *plugin_name);
+-HLL_WARN_UNIMPLEMENTED(1, int, DrawPluginManager, IsLoad, struct string *plugin_name);
++#include "system4/string.h"
++#include "system4/ain.h"
++
++// Draw libraries are linked before execution, so Load and IsLoad both query
++// the current game's resolved HLL table. Never load a Windows DLL.
++static int DrawPluginManager_IsLoad(struct string *plugin_name)
++{
++	if (!ain || !plugin_name || plugin_name->size <= 0)
++		return 0;
++	return library_exists(ain_get_library(ain, plugin_name->text));
++}
++
++static int DrawPluginManager_Load(struct string *plugin_name)
++{
++	return DrawPluginManager_IsLoad(plugin_name);
++}
+ 
+ HLL_LIBRARY(DrawPluginManager,
+ 	    HLL_EXPORT(Load, DrawPluginManager_Load),
+--- a/xsystem4/src/hll/KiwiSoundEngine.c
++++ b/xsystem4/src/hll/KiwiSoundEngine.c
+@@ -26,7 +26,11 @@
+ #include "audio.h"
+ #include "xsystem4.h"
+ 
+-HLL_WARN_UNIMPLEMENTED( , void, KiwiSoundEngine, SetGlobalFocus, possibly_unused int nNum);
++#include "mixer.h"
++static void KiwiSoundEngine_SetGlobalFocus(int enabled)
++{
++    mixer_set_global_focus(enabled != 0);
++}
+ 
+ static bool KiwiSoundEngine_Sound_PrepareFromFile(int ch, struct string *filename)
+ {
+--- a/xsystem4/src/hll/ReignEngine.c
++++ b/xsystem4/src/hll/ReignEngine.c
+@@ -24,6 +24,7 @@
+ 
+ #include "hll.h"
+ #include "reign.h"
++#include "light_scattering.h"
+ #include "vm/heap.h"
+ #include "vm/page.h"
+ 
+@@ -499,8 +500,19 @@
+ 	return ri ? ri->motion_blend : false;
+ }
+ 
+-//bool ReignEngine_GetInstanceMotionBlendPutTime(int plugin, int instance);
+-HLL_WARN_UNIMPLEMENTED(false, bool, ReignEngine, SetInstanceMotionBlendPutTime, int plugin, int instance, bool flag);
++static bool ReignEngine_GetInstanceMotionBlendPutTime(int plugin, int instance)
++{
++	struct RE_instance *ri = get_instance(plugin, instance);
++	return ri && ri->advance_blend;
++}
++
++static bool ReignEngine_SetInstanceMotionBlendPutTime(int plugin, int instance, bool flag)
++{
++	struct RE_instance *ri = get_instance(plugin, instance);
++	if (!ri) return false;
++	ri->advance_blend = flag;
++	return true;
++}
+ 
+ static bool ReignEngine_SwapInstanceMotion(int plugin, int instance)
+ {
+@@ -1280,7 +1292,35 @@
+ 	*b = p->fog_color[2];
+ }
+ 
+-HLL_WARN_UNIMPLEMENTED(false, bool, ReignEngine, LoadLightScatteringSetting, int plugin, struct string *filename /* e.g. "Data\PolyData\BG\bg001\bg001.ls2" */);
++static bool ReignEngine_LoadLightScatteringSetting(int plugin, struct string *filename)
++{
++	struct RE_plugin *p = RE_get_plugin(plugin);
++	if (!p || !p->aar || !filename || !filename->size || p->version >= RE_SEAL_PLUGIN)
++		return false;
++
++	struct archive_data *file = archive_get_by_name(p->aar, filename->text);
++	if (!file)
++		return false;
++	struct ls_settings ls;
++	bool valid = ls_decode(file->data, file->size, &ls);
++	archive_free_data(file);
++	if (!valid || !RE_plugin_set_fog_type(p, ls.type))
++		return false;
++
++	p->fog_near = ls.near_distance;
++	p->fog_far = ls.far_distance;
++	glm_vec3_copy(ls.fog_color, p->fog_color);
++	p->ls_beta_r = ls.beta_r;
++	p->ls_beta_m = ls.beta_m;
++	p->ls_g = ls.g;
++	p->ls_distance = ls.distance;
++	glm_vec3_copy(ls.direction, p->ls_light_dir);
++	p->ls_light_dir[2] = -p->ls_light_dir[2];
++	glm_vec3_normalize(p->ls_light_dir);
++	glm_vec3_copy(ls.light, p->ls_light_color);
++	glm_vec3_copy(ls.sun, p->ls_sun_color);
++	return true;
++}
+ 
+ static float ReignEngine_GetLSBetaR(int plugin)
+ {
+@@ -1845,8 +1885,19 @@
+ 	return true;
+ }
+ 
+-//float ReignEngine_GetGlareBrightnessParam(int plugin, int index);
+-HLL_WARN_UNIMPLEMENTED(false, bool, ReignEngine, SetGlareBrightnessParam, int plugin, int index, float param);
++static float ReignEngine_GetGlareBrightnessParam(int plugin, int index)
++{
++	struct RE_plugin *p = RE_get_plugin(plugin);
++	return p && (unsigned)index < 4 ? p->glare_params[index] : 0.f;
++}
++
++static bool ReignEngine_SetGlareBrightnessParam(int plugin, int index, float param)
++{
++	struct RE_plugin *p = RE_get_plugin(plugin);
++	if (!p || (unsigned)index >= 4 || !isfinite(param)) return false;
++	p->glare_params[index] = param;
++	return true;
++}
+ static float ReignEngine_GetSSAOParam(int plugin, int type)
+ {
+ 	(void)plugin;
+@@ -1860,9 +1911,19 @@
+ HLL_WARN_UNIMPLEMENTED(30, int, ReignEngine, GetVertexShaderVersion, void);
+ HLL_WARN_UNIMPLEMENTED(30, int, ReignEngine, GetPixelShaderVersion, void);
+ HLL_QUIET_UNIMPLEMENTED(false, bool, ReignEngine, SetInstanceSpecularReflectRate, int plugin, int instance, float rate);  // the value is unused?
+-HLL_WARN_UNIMPLEMENTED(false, bool, ReignEngine, SetInstanceFresnelReflectRate, int plugin, int instance, float rate);
++static bool ReignEngine_SetInstanceFresnelReflectRate(int plugin, int instance, float rate)
++{
++	struct RE_instance *ri = get_instance(plugin, instance);
++	if (!ri || !isfinite(rate)) return false;
++	ri->fresnel_rate = rate;
++	return true;
++}
+ //float ReignEngine_GetInstanceSpecularReflectRate(int plugin, int instance);
+-//float ReignEngine_GetInstanceFresnelReflectRate(int plugin, int instance);
++static float ReignEngine_GetInstanceFresnelReflectRate(int plugin, int instance)
++{
++	struct RE_instance *ri = get_instance(plugin, instance);
++	return ri ? ri->fresnel_rate : 0.f;
++}
+ //float ReignEngine_StringToFloat(struct string *pIText);
+ static bool ReignEngine_DrawToMainSurface(int plugin)
+ {
+@@ -2116,7 +2177,7 @@
+ 	    HLL_EXPORT(SetInstanceMotionBlendRate, ReignEngine_SetInstanceMotionBlendRate), \
+ 	    HLL_EXPORT(SetInstanceMotionBlend, ReignEngine_SetInstanceMotionBlend), \
+ 	    HLL_EXPORT(IsInstanceMotionBlend, ReignEngine_IsInstanceMotionBlend), \
+-	    HLL_TODO_EXPORT(GetInstanceMotionBlendPutTime, ReignEngine_GetInstanceMotionBlendPutTime), \
++	    HLL_EXPORT(GetInstanceMotionBlendPutTime, ReignEngine_GetInstanceMotionBlendPutTime), \
+ 	    HLL_EXPORT(SetInstanceMotionBlendPutTime, ReignEngine_SetInstanceMotionBlendPutTime), \
+ 	    HLL_EXPORT(SwapInstanceMotion, ReignEngine_SwapInstanceMotion), \
+ 	    HLL_EXPORT(FreeInstanceNextMotion, ReignEngine_FreeInstanceNextMotion), \
+@@ -2389,7 +2450,7 @@
+ 	    HLL_EXPORT(SetBackCGMag, ReignEngine_SetBackCGMag), \
+ 	    HLL_TODO_EXPORT(SetBackCGQuakeMag, ReignEngine_SetBackCGQuakeMag), \
+ 	    HLL_EXPORT(SetBackCGShow, ReignEngine_SetBackCGShow), \
+-	    HLL_TODO_EXPORT(GetGlareBrightnessParam, ReignEngine_GetGlareBrightnessParam), \
++	    HLL_EXPORT(GetGlareBrightnessParam, ReignEngine_GetGlareBrightnessParam), \
+ 	    HLL_EXPORT(SetGlareBrightnessParam, ReignEngine_SetGlareBrightnessParam), \
+ 	    HLL_EXPORT(GetSSAOParam, ReignEngine_GetSSAOParam), \
+ 	    HLL_EXPORT(SetSSAOParam, ReignEngine_SetSSAOParam), \
+@@ -2402,7 +2463,7 @@
+ 	    HLL_EXPORT(SetInstanceSpecularReflectRate, ReignEngine_SetInstanceSpecularReflectRate), \
+ 	    HLL_EXPORT(SetInstanceFresnelReflectRate, ReignEngine_SetInstanceFresnelReflectRate), \
+ 	    HLL_TODO_EXPORT(GetInstanceSpecularReflectRate, ReignEngine_GetInstanceSpecularReflectRate), \
+-	    HLL_TODO_EXPORT(GetInstanceFresnelReflectRate, ReignEngine_GetInstanceFresnelReflectRate), \
++	    HLL_EXPORT(GetInstanceFresnelReflectRate, ReignEngine_GetInstanceFresnelReflectRate), \
+ 	    HLL_TODO_EXPORT(StringToFloat, ReignEngine_StringToFloat), \
+ 	    HLL_EXPORT(DrawToMainSurface, ReignEngine_DrawToMainSurface)
+ 
+--- a/xsystem4/src/quicksave.c
++++ b/xsystem4/src/quicksave.c
+@@ -41,6 +41,7 @@
+ #include "system4/zlib.h"
+ 
+ #include "audio.h"
++#include "effect.h"
+ #include "cJSON.h"
+ #include "gfx/gfx.h"
+ #include "hll/CharSpriteManager.h"
+@@ -337,6 +338,8 @@
+ 	return true;
+ }
+ 
++#include "tapir_save.inc"
++
+ static void qs_put_u64(uint8_t *dst, size_t off, uint64_t v)
+ {
+ 	LittleEndian_putDW(dst, off, (uint32_t)(v & 0xffffffffULL));
+@@ -655,7 +658,12 @@
+ 		}
+ 	}
+ 
+-	// 6. Scene wallpaper
++	if (!tapir_pack(chunks, &nr_chunks)) {
++        qs_set_err(err_buf, err_size, "tapir_save_failed");
++        goto fail;
++    }
++
++    // 6. Scene wallpaper
+ 	{
+ 		size_t wp_len = 0;
+ 		uint8_t *wp_buf = scene_quicksave_wp(&wp_len);
+@@ -794,6 +802,7 @@
+ 	uint8_t *back;  size_t back_len;
+ 	uint8_t *csm;   size_t csm_len;
+ 	uint8_t *mst;   size_t mst_len;
++	uint8_t *tapir; size_t tapir_len;
+ 	uint8_t *sact;  size_t sact_len;
+ 	uint8_t *wp;    size_t wp_len;
+ 	uint8_t *bgm;   size_t bgm_len;
+@@ -905,6 +914,7 @@
+ 	free(st->back);
+ 	free(st->csm);
+ 	free(st->mst);
++	free(st->tapir);
+ 	free(st->sact);
+ 	free(st->wp);
+ 	free(st->bgm);
+@@ -1020,7 +1030,8 @@
+ 		else if (!memcmp(tag, "BACK", 4)) assigned = qs_assign_chunk(&parsed.back, &parsed.back_len, raw, raw_size);
+ 		else if (!memcmp(tag, "CSM ", 4)) assigned = qs_assign_chunk(&parsed.csm, &parsed.csm_len, raw, raw_size);
+ 		else if (!memcmp(tag, "MST ", 4)) assigned = qs_assign_chunk(&parsed.mst, &parsed.mst_len, raw, raw_size);
+-		else if (!memcmp(tag, "SACT", 4)) assigned = qs_assign_chunk(&parsed.sact, &parsed.sact_len, raw, raw_size);
++		else if (!memcmp(tag, "TAPR", 4)) assigned = qs_assign_chunk(&parsed.tapir, &parsed.tapir_len, raw, raw_size);
++        else if (!memcmp(tag, "SACT", 4)) assigned = qs_assign_chunk(&parsed.sact, &parsed.sact_len, raw, raw_size);
+ 		else if (!memcmp(tag, "WP  ", 4)) assigned = qs_assign_chunk(&parsed.wp, &parsed.wp_len, raw, raw_size);
+ 		else if (!memcmp(tag, "BGM ", 4)) assigned = qs_assign_chunk(&parsed.bgm, &parsed.bgm_len, raw, raw_size);
+ 		else if (!memcmp(tag, "WAV ", 4)) assigned = qs_assign_chunk(&parsed.wav, &parsed.wav_len, raw, raw_size);
+@@ -1047,7 +1058,11 @@
+ 		qs_set_err(err_buf, err_size, "corrupt_chunk_align");
+ 		goto fail;
+ 	}
+-	if (!vm_quicksave_validate(parsed.vm, parsed.vm_len, &rsave)) {
++	if (!tapir_unpack(parsed.tapir, parsed.tapir_len, false)) {
++        qs_set_err(err_buf, err_size, "invalid_tapir_state");
++        goto fail;
++    }
++    if (!vm_quicksave_validate(parsed.vm, parsed.vm_len, &rsave)) {
+ 		qs_set_err(err_buf, err_size, "invalid_vm_state");
+ 		goto fail;
+ 	}
+@@ -1055,7 +1070,12 @@
+ 	free(file_buf);
+ 	file_buf = NULL;
+ 
+-	// Stage 2: commit full restore (VM + visuals + audio + input cleanup)
++	if (!parsed.tapir && tapir_legacy_map(rsave)) {
++        qs_set_err(err_buf, err_size, "missing_tapir_scene");
++        goto fail;
++    }
++
++    // Stage 2: commit full restore (VM + visuals + audio + input cleanup)
+ 	if (!vm_quicksave_restore(rsave)) {
+ 		rsave = NULL;
+ 		qs_set_err(err_buf, err_size, "vm_restore_failed");
+@@ -1063,6 +1083,10 @@
+ 	}
+ 	rsave = NULL;
+ 
++	// A transition owns a temporary display texture. A quickload replaces
++	// the caller that would otherwise restore the main view via TRANS_End.
++	effect_fini();
++	gfx_clear_frame_presented();
+ 	if (parts_is_initialized()) {
+ 		if (parsed.parts) {
+ 			struct page *pe_page = qs_bytes_to_page(parsed.parts, parsed.parts_len);
+@@ -1110,9 +1134,14 @@
+ 		stoat_multisprite_quickload_page(NULL);
+ 	}
+ 
++	tapir_clear();
+ 	if (!sact_quickload_read(parsed.sact, parsed.sact_len))
+ 		WARNING("quicksave: sact_quickload_read failed");
+-	if (!scene_quickload_wp(parsed.wp, parsed.wp_len))
++	if (!tapir_unpack(parsed.tapir, parsed.tapir_len, true)) {
++        qs_set_err(err_buf, err_size, "tapir_restore_failed");
++        goto fail;
++    }
++    if (!scene_quickload_wp(parsed.wp, parsed.wp_len))
+ 		WARNING("quicksave: scene_quickload_wp failed");
+ 	if (!audio_quickload_bgm(parsed.bgm, parsed.bgm_len))
+ 		WARNING("quicksave: audio_quickload_bgm failed");
+--- a/xsystem4/src/parts/save.c
++++ b/xsystem4/src/parts/save.c
+@@ -84,11 +84,15 @@
+ static void load_parts_cg(struct iarray_reader *r, struct parts *parts, struct parts_cg *cg)
+ {
+-	int no = iarray_read(r);
+-	struct string *name = iarray_read_string_or_null(r);
+-	if (name) {
+-		parts_cg_set(parts, cg, name);
+-		free_string(name);
+-	} else if (no) {
+-		parts_cg_set_by_index(parts, cg, no);
+-	}
++	int no = iarray_read(r);
++	struct string *name = iarray_read_string_or_null(r);
++	if (name) {
++		// A script can use a string as an index without a matching archive
++		// filename. Keep that string available to GetPartsCGName on restore.
++		if ((!name->size || !parts_cg_set(parts, cg, name)) && no > 0 &&
++				parts_cg_set_by_index(parts, cg, no))
++			cg->name = string_ref(name);
++		free_string(name);
++	} else if (no > 0) {
++		parts_cg_set_by_index(parts, cg, no);
++	}
+ }
+--- a/xsystem4/shaders/reign.v.glsl
++++ b/xsystem4/shaders/reign.v.glsl
+@@ -20,7 +20,6 @@
+ #define FOG_LIGHT_SCATTERING 2
+ 
+ #define ENABLE_SPECULAR (ENGINE == REIGN_ENGINE || ENGINE == SEAL_ENGINE)
+-#define ENABLE_LIGHT_SCATTERING (ENGINE == REIGN_ENGINE || ENGINE == SEAL_ENGINE)
+ 
+ #if ENGINE == REIGN_ENGINE
+ 
+@@ -45,7 +44,6 @@
+ 
+ uniform vec4 uv_tiling;
+ 
+-#if ENABLE_LIGHT_SCATTERING
+ uniform int fog_type;
+ uniform vec4 ls_params;  // (beta_r, beta_m, g, distance)
+ uniform vec3 ls_light_dir;
+@@ -53,7 +51,6 @@
+ uniform vec3 ls_sun_color;
+ out vec3 ls_ex;
+ out vec3 ls_in;
+-#endif
+ 
+ #if ENABLE_SPECULAR
+ uniform vec3 specular_light_dir;
+@@ -175,13 +172,12 @@
+ 	light_dir[1] = TBN * dir_lights[1].dir;
+ 	light_dir[2] = TBN * dir_lights[2].dir;
+ #endif
+-#if ENABLE_LIGHT_SCATTERING
+ 	if (fog_type == FOG_LIGHT_SCATTERING) {
+ 		float beta_r = ls_params.x;
+ 		float beta_m = ls_params.y;
+ 		float g = ls_params.z;
+ 		float ls_dist = abs(ls_params.w) > 1e-6 ? ls_params.w : 1.0;
+-		float distance = dist / ls_dist;
++		float distance = max(dist / ls_dist, 0.0);
+ 
+ 		vec3 view_dir = safe_normalize(camera_pos - vec3(world_pos), vec3(0.0, 0.0, 1.0));
+ 		float cos_theta = dot(view_dir, safe_normalize(ls_light_dir, vec3(0.0, 1.0, 0.0)));
+@@ -201,5 +197,4 @@
+ 		ls_in = vec3(0.0);
+ 		ls_ex = vec3(1.0);
+ 	}
+-#endif
+ }

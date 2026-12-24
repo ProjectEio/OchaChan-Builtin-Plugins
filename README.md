@@ -21,8 +21,8 @@ python -B tools/build.py --plugin <id>   # 或 --plugin all
 git clone --depth 1 https://github.com/ProjectEio/OchaChan.git host
 python -m pip install cryptography==50.0.2
 $env:OCHA_SIGNING_DIR = Join-Path $HOME '.ocha-chan/release'
-python tools/packages.py dist/v1.0.1 --build
-python tools/publish.py v1.0.1 --publish dist/v1.0.1
+python tools/packages.py dist/v1.0.2 --build
+python tools/publish.py v1.0.2 --publish dist/v1.0.2
 ```
 
-发布自动打包 `builtin-plugins.zip` 供宿主 Release 内置。已有 ZIP 时可将 `--build` 改为 `--sign <ZIP目录>`；仅验签：`python tools/packages.py dist/v1.0.1`。
+发布自动打包 `builtin-plugins.zip` 供宿主 Release 内置。已有 ZIP 时可将 `--build` 改为 `--sign <ZIP目录>`；仅验签：`python tools/packages.py dist/v1.0.2`。

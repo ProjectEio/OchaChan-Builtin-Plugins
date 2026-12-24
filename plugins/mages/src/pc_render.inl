@@ -10,6 +10,13 @@ void chip(const char *sheet, int sx, int sy, int sw, int sh, float x, float y, f
         stage.drawQuad(t.id, x, y, w, h, tint, false);
 }
 void pcChip(const char *sheet, int sx, int sy, int w, int h, float x, float y, u32 tint = white) {
+    if (string_view(sheet)=="phone") {
+        // The later chapters swap the complete telephone atlas, including
+        // its LCD frame, icons, mail colors and the fold-out keypad.
+        static constexpr const char *models[]={"phone","phone_b","phone_c","phone_d","phone_e"};
+        u32 model=currentPhone().model;
+        if (model<std::size(models)) sheet=models[model];
+    }
     chip(sheet, sx, sy, w, h, layout::px(x), layout::px(y), layout::px(w), layout::px(h), tint);
 }
 void highlight(float x, float y, float width, int color = 0) {
@@ -79,12 +86,12 @@ void ink(const string &text, float x, float y, float size, float width, u32 colo
 }
 // Draw script-native text at a fixed design size. Do not send these glyph
 // indices through a UTF-8 label or the host's platform text layout.
-void glyphQuad(const auto &t, float x, float y, float w, float h, u32 color, bool outline) {
+void glyphQuad(const auto &t, float x, float y, float w, float h, u32 color, bool outline,
+               u32 edgeInk=0) {
     if (outline) {
-        u32 shade = (color & 0xff000000u);
-        for (int dx : {-1, 1})
-            for (int dy : {-1, 1})
-                stage.drawQuad(t.id, x + dx, y + dy, w, h, shade, false);
+        u32 shade = (color & 0xff000000u) | edgeInk;
+        for (int d : {-1, 1})
+            stage.drawQuad(t.id, x + d, y + d, w, h, shade, false);
     }
     stage.drawQuad(t.id, x, y, w, h, color, false);
 }
@@ -92,6 +99,20 @@ float pcText(const string &run, float x, float y, float size, float w, u32 color
              bool center = false, bool outline = true, float h = 1080) {
     if (!stage.ready || run.empty() || w <= 0 || h <= 0)
         return 0;
+    int surface=clamp(int(stage.surfaceW),640,1920);
+    float ppd=surface/1920.f, unit=1280.f/surface;
+    int pixels=int(roundf(size*ppd));
+    if(pixels>=8 && pixels<=48) {
+        int pad=(pixels+31)/32;
+        auto glyphs=stage.texture(arc,"face/"+to_string(pixels)+"/"+run);
+        if(!glyphs.id || glyphs.w<=u32(2*pad) || glyphs.h<=u32(2*pad)) return 0;
+        float fit=min({1.f,w*ppd/(glyphs.w-2*pad),h*ppd/(glyphs.h-2*pad)});
+        float width=(glyphs.w-2*pad)*fit;
+        float left=x*ppd+(center?(w*ppd-width)*.5f:0.f);
+        glyphQuad(glyphs,(roundf(left)-pad)*unit,(roundf(y*ppd)-pad)*unit,
+                  glyphs.w*fit*unit,glyphs.h*fit*unit,color,outline);
+        return width/ppd;
+    }
     auto t = stage.texture(arc, "text/" + run);
     if (!t.id || !t.w || !t.h)
         return 0;
@@ -103,21 +124,21 @@ float pcText(const string &run, float x, float y, float size, float w, u32 color
     return t.w * scale;
 }
 void messageWindow(initializer_list<int> texts, u32 color = white) {
-    float w = 549;
+    float w = 543;
     vector<string> lines;
     for (int id : texts) {
         const auto &line = arc.words.get(id, true);
         lines.push_back(line);
         if (stage.ready) {
             auto t = stage.texture(arc, "text/" + line);
-            w = max(w, min(1494.f, float(t.w) + 93));
+            w = max(w, min(1494.f, float(t.w) + 105));
         }
     }
     float left = 957 - w / 2;
     chip("data01", 0, 1270, 795, 259, layout::px(left), 228, layout::px(w), 174, color);
     float y = 354;
     for (const auto &line : lines) {
-        pcText(line, left + 56, y, 48, w - 93, color);
+        pcText(line, left + (w == 543 ? 54 : 55), y, 48, w - 87, color);
         y += 51;
     }
 }
@@ -131,53 +152,318 @@ void startupScreen() {
         messageWindow({92, 93});
     else if (pc.intro == Pc::Reading)
         messageWindow({88});
-    else if (pc.intro >= Pc::Mages && pc.intro <= Pc::Bink) {
+    if ((pc.intro == Pc::Writing || pc.intro == Pc::Reading) && pc.introTick > 29) {
+        u32 shade = u32(255 * clamp((pc.introTick - 29) / 16.f, 0.f, 1.f));
+        stage.drawColorRect(0, 0, 1280, 720, shade << 24);
+    } else if (pc.intro >= Pc::Mages && pc.intro <= Pc::Bink) {
         auto tex = stage.texture(arc, "bg/" + to_string(Pc::logos[pc.intro - Pc::Mages]));
         float opacity = clamp(min(pc.introTick, 152 - pc.introTick) / 16.f, 0.f, 1.f);
         if (tex.id)
             stage.drawQuad(tex.id, 0, 0, 1280, 720, (u32(255 * opacity) << 24) | 0xffffff, false);
     }
 }
-void drawDialogue() {
-    if (!stage.ready || hidden || player.text.empty())
-        return;
-    stage.picture(arc, "dialogue", 0, 500, 1280, 220);
-    if (!pc.speaker.empty()) {
-        float width = pcText(pc.speaker, 480, 983, 42, 960, white, true);
-        float margin = (1920 - width) / 2 - 23;
-        for (float left : {margin - 139, 1920 - margin})
-            stage.drawColorRect(layout::px(left), layout::px(1006), layout::px(139), 1, 0xffc4b185);
+void storyPhoto() {
+    if (currentPhone().photo==Phone::none) return;
+    float ticks=16;
+    if (auto h=activeHold();h && h->photoFade) {
+        float left=h->until+player.transition.cover-storyTime();
+        ticks=h->photoFade>0 ? 16-left : left;
     }
+    u32 opacity=u32(clamp(floorf(ticks+.001f)*16,0.f,255.f));
+    if (opacity) enlargedPhoto(currentPhone().photo,(opacity<<24)|0xffffff);
+}
+void waitingGear() {
+    auto gear=stage.texture(arc,"ui/data01/0/144/51/51");
+    if (gear.id) stage.drawQuad(gear.id,1038,640,34,34,white,false,pc.clock*3.14159265f);
+}
+void scriptedPhone() {
+    if (stage.ready && currentPhone().raised && !currentPhone().closeup && pc.phone == Pc::Off) {
+        phoneBody();
+        scriptedPhoneScreen();
+        if (currentPhone().screen!=99) phoneGlass();
+    }
+    storyPhoto();
+    if (auto h=mailPause(); h && h->hideWindow) waitingGear();
+}
+void idleDialogue(u32 tint=white) {
+    auto box=stage.texture(arc,"dialogue");
+    if(box.id) stage.drawQuad(box.id,0,501,1280,220,tint,false);
+    for (int i=0;i<2;++i)
+        pcChip("data01",110*i,720,110,44,110*i,1036,tint);
+}
+void previousMessageText() {
+    if (pc.cueTime>=10 || player.backlog.size()<2) return;
+    const auto &old=player.backlog[player.backlog.size()-2];
+    auto it=arc.story.find(old.script);
+    if (it==arc.story.end() || old.line>=it->second.lines.size()) return;
+    auto [speaker,body]=PcText::split(it->second.lines[old.line]);
+    u32 alpha=u32(roundf(255*(1.f-pc.cueTime*.1f)));
+    drawMessageText(speaker,body,(alpha<<24)|0xffffff,false,false);
+}
+void drawDialogue() {
+    if (chapterVisible()) return;
+    if (pc.lensLeft > 0 && player.lensTicks && stage.ready) {
+        float progress = clamp(pc.lensLeft / player.lensTicks, 0.f, 1.f);
+        u32 mask = (u32(roundf(progress * 255)) << 24) | 0xffffff;
+        auto lens = stage.texture(arc, "bg/340");
+        if (lens.id) {
+#if defined(__ANDROID__) || defined(OCHA_TEST_PBUFFER)
+            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_COLOR);
+#endif
+            float height = 1280.f * lens.h / lens.w;
+            stage.drawQuad(lens.id, 0, roundf((720-height) * (1 - progress * progress)),
+                           1280, height, mask, false);
+#if defined(__ANDROID__) || defined(OCHA_TEST_PBUFFER)
+            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+#endif
+        }
+        scriptedPhone();
+        stage.drawColorRect(0, 0, 1280, 720, mask);
+        return;
+    }
+    if (pc.cueTime < pc.cueTicks) {
+        if (windowSwap() || dialTransition()) {
+            if (dialTransition()) {
+                if (pc.cueTime<dialStart()) {
+                    phoneBody();
+                    phoneStatus();
+                    auto contacts=visibleContacts();
+                    auto current=find(contacts.begin(),contacts.end(),player.phone.caller);
+                    if(current!=contacts.end()) addressList(int(current-contacts.begin()),false);
+                    handsetPrompt(16);
+                    phoneGlass();
+                } else scriptedPhone();
+            }
+            phoneCalendar();
+            if (pc.cueTime<windowOut) {
+                auto opacity=u32(clamp(roundf((windowOut-pc.cueTime)*16.f),0.f,255.f));
+                idleDialogue((opacity<<24)|0xffffff);
+                previousMessageText();
+            } else if (pc.cueTime>=pc.cueTicks-windowIn) {
+                auto opacity=u32(clamp(roundf((pc.cueTime+windowIn-pc.cueTicks)*16.f),0.f,255.f));
+                idleDialogue((opacity<<24)|0xffffff);
+            }
+            tipNotice();
+        } else if (player.transition.closeBoard && pc.cueTime<player.transition.closeBoard) {
+            scriptedPhone();
+            u32 alpha=256-u32(floorf(pc.cueTime+.001f))*256/player.transition.closeBoard;
+            drawBoard(postMove.closingId,postMove.oldRow,alpha);
+            tipNotice();
+        } else if (draftTransition()) {
+            scriptedPhone();
+            phoneCalendar();
+            float at=pc.cueTime-draftFadeStart();
+            float rem=pc.cueTicks-pc.cueTime;
+            if (at<0 || rem<16) {
+                auto alpha=u32(clamp(roundf(16*max(-at,16-rem)),0.f,255.f));
+                idleDialogue((alpha<<24)|0xffffff);
+                if (player.holds.empty()) previousMessageText();
+            }
+            tipNotice();
+        } else if (foldAfterSend() && pc.cueTime>=player.transition.foldAt) {
+            phoneCalendar();
+            float remaining=1.f-(pc.cueTime-player.transition.foldAt)*.1f;
+            if (remaining>0) phoneFlip(remaining);
+            idleDialogue();
+            tipNotice();
+        } else if (windowEntrance() && pc.cueTime>=pc.cueTicks-16) {
+            int ticks=clamp(int(floorf(pc.cueTime-pc.cueTicks+16.001f)),0,16);
+            scriptedPhone();
+            if (!player.holds.empty() && player.holds.back().photoFade<0) phoneCalendar();
+            else phoneCalendar((u32(min(255,ticks*32))<<24)|0xffffff);
+            idleDialogue((u32(min(255,ticks*16))<<24)|0xffffff);
+            tipNotice();
+        } else if (player.transition.total()) {
+            phoneCalendar();
+            tipNotice();
+        } else if (!activeHold() || activeHold()->hideWindow) {
+            scriptedPhone();
+            phoneCalendar();
+            tipNotice();
+        } else {
+            scriptedPhone();
+            phoneCalendar();
+            idleDialogue();
+            if (mailPause()) waitingGear();
+            if (auto h=activeHold(); h && h->typing && h==&player.holds.front()) previousMessageText();
+            tipNotice();
+        }
+        return;
+    }
+    scriptedPhone();
+    phoneCalendar();
+    if (pc.closing>0) phoneFlip(pc.closing);
+    drawWords();
+}
+// During a Ctrl step the scene, message box and text appear on
+// successive ticks. The spinning advance icon stays hidden.
+bool fastStep() const { return pc.force && automatic==2; }
+// MACROSYS 95 uses the scene itself as the page.  Its text stream carries
+// small layout commands instead of the normal dialogue-window geometry.  Keep
+// those commands out of the glyph texture and apply them at the exact byte
+// offset recorded while the SC3 string was decoded.
+void drawFullMessageText() {
     if (pc.body.empty())
         return;
-    auto tex = stage.texture(arc, "line/" + pc.body);
+    float x = 0, y = 0, size = 48, width = 1920;
+    bool center = false;
+    const u32 tint = white;
+    vector<TextDirective> events;
+    size_t bodyStart = 0;
+    for (size_t i = 0; i < player.text.size();) {
+        u8 c = u8(player.text[i]);
+        if (c == 2) {
+            bodyStart = i + 1;
+            break;
+        }
+        i += c >= 128 || c == 4 ? 2 : 1;
+    }
+    if (player.chapter) {
+        auto it = player.chapter->typography.find(player.currentLine);
+        if (it != player.chapter->typography.end()) {
+            for (const auto &event : it->second) {
+                if (event.offset >= bodyStart)
+                    events.push_back({event.offset - u32(bodyStart), event.kind, event.value});
+            }
+        }
+    }
+    size_t eventIndex = 0, begin = 0, pos = 0;
+    auto paint = [&](size_t end) {
+        if (end <= begin)
+            return;
+        string run = pc.body.substr(begin, end - begin);
+        if (!run.empty())
+            pcText(run, center ? 0.f : x, y, size, center ? 1920.f : width, tint, center);
+    };
+    auto apply = [&](const TextDirective &event) {
+        switch (event.kind) {
+        case TextDirective::Down: y += event.value; break;
+        case TextDirective::Left: x += event.value; break;
+        case TextDirective::Position: x = event.value; break;
+        case TextDirective::Size: size = clamp(48.f * event.value / 1000.f, 16.f, 96.f); break;
+        case TextDirective::Center: center = true; break;
+        case TextDirective::Wait: break;
+        }
+    };
+    while (pos < pc.body.size()) {
+        while (eventIndex < events.size() && events[eventIndex].offset == pos) {
+            paint(pos);
+            apply(events[eventIndex++]);
+            u8 c = u8(pc.body[pos]);
+            pos += c == 12 || c == 17 || c == 18 || c == 19 ? 3 : 1;
+            begin = pos;
+        }
+        if (pos >= pc.body.size())
+            break;
+        u8 c = u8(pc.body[pos]);
+        pos += c >= 128 || c == 4 ? 2 : 1;
+    }
+    paint(pc.body.size());
+}
+void drawWords() {
+    if (!stage.ready || hidden || (player.text.empty() && !phoneEvent() &&
+        !(phoneTab() && player.menu==Player::Menu::Letter))) return;
+    if (fastStep() && pc.skipTicks<2) {
+        if (pc.skipTicks>=1) {
+            idleDialogue();
+            if (callWindow()) callBox();
+        }
+        return;
+    }
+    if (player.window == Player::MessageWindow::Full) {
+        drawFullMessageText();
+        return;
+    }
+    drawMessageText(pc.speaker,pc.body,white,true);
+}
+void callBox(u32 tint=white) {
+    pcChip("data01",0,951,936,298,469.5f,279,tint);
+}
+void drawMessageText(const string &speaker, const string &body, u32 tint, bool story, bool drawBox=true) {
+    auto box=stage.texture(arc,"dialogue");
+    if(drawBox && box.id) stage.drawQuad(box.id,0,501,1280,220,tint,false);
+    const bool remote=story && callWindow();
+    if (remote) callBox(tint);
+    else if (!speaker.empty()) {
+        float width = pcText(speaker, 480, 998, 31.5f, 960, tint, true);
+        float margin = (1920 - width) / 2 - 9;
+        pcChip("data01", 1152, 1182, 294, 18, margin - 294, 1011,tint);
+        pcChip("data01", 1450, 1182, 294, 18, 1920 - margin, 1011,tint);
+    }
+    if (body.empty())
+        return;
+    int surface = clamp(int(stage.surfaceW), 640, 1920);
+    int cellPixels=int(roundf(surface*36.f/1920.f));
+    auto tex = stage.texture(arc, remote ? "call/"+to_string(cellPixels)+"/"+body :
+                                          "adv/" + to_string(surface) + "/" + body);
     if (!tex.id)
         return;
-    constexpr float x = layout::px(192), y = layout::px(765);
-    float scale = min({layout::px(1), layout::px(1536) / tex.w, layout::px(209) / tex.h});
-    auto paint = [&] {
-        glyphQuad(tex, x, y, tex.w * scale, tex.h * scale, white, true);
+    float x=160, y=521;
+    int header=PcText::hasRuby(body) ? (remote?cellPixels*40:surface)*24/1920 : 0;
+    int content=max(1,int(tex.h)-header);
+    float scale = min(1280.f / surface, layout::px(212) / content);
+    float grid = scale * surface / 1920.f;
+    if (remote) {
+        const int pad=(cellPixels+31)/32;
+        scale=min(1280.f/surface,layout::px(226)/content);
+        x=(roundf(501.f*surface/1920)-pad)*1280.f/surface;
+        y=(roundf(325.5f*surface/1920)-pad)*1280.f/surface;
+        grid=scale*cellPixels/48.f;
+    }
+    y-=header*scale;
+    unsigned style=remote?10u:0u;
+    if (body.size()>=2 && body[0]==4 && u8(body[1])>=10 && u8(body[1])<20)
+        style=u8(body[1]);
+    if (style) tint=(tint&0xff000000)|layout::textColors[style][0];
+    auto paint = [&](unsigned alpha=255) {
+        u32 a=((tint>>24)*alpha+127)/255;
+        glyphQuad(tex,x,y,tex.w*scale,tex.h*scale,(a<<24)|(tint&0xffffff),true,
+                  layout::textColors[style][1]);
     };
-    if (!isTyping() || pc.edges.empty()) {
+    if (!story || !writesText() || pc.edges.empty() ||
+        (pc.revealed && pc.fillTime>=Pc::inkTicks)) {
         paint();
+        if (story && isReading() && !automatic) {
+            if (pc.edges.empty()) layoutWords();
+            if (!pc.edges.empty()) {
+                auto edge = pc.edges.back();
+                auto gear = stage.texture(arc, "ui/data01/0/144/51/51");
+                if (gear.id)
+                    stage.drawQuad(gear.id, remote?802.f:x+edge.x*grid+2,
+                                   remote?333.f:y+edge.bottom*grid-28,
+                                   34,34,white,false,pc.clock*3.14159265f);
+            }
+        }
         return;
     }
 #if defined(__ANDROID__) || defined(OCHA_TEST_PBUFFER)
-    // Clip the laid-out glyphs. The speaker, wrapping and ruby positions
-    // are stable throughout the reveal.
-    auto edge = pc.edges[min(size_t(pc.letterTime), pc.edges.size() - 1)];
-    auto part = [&](float top, float bottom, float right) {
-        if (bottom <= top)
-            return;
-        float sx = stage.surfaceW / 1280.f, sy = stage.surfaceH / 720.f;
-        int low = int(roundf((720 - y - bottom * scale) * sy)),
-            high = int(roundf((720 - y - top * scale) * sy));
-        glScissor(int(x * sx) - 2, low, int(ceilf(right * scale * sx)) + 4, high - low);
-        paint();
-    };
+    // Paint disjoint spans on the already laid-out grid. A single run
+    // covers the completed prefix of each line. Only the last few glyphs
+    // have different opacities. Cache and wrapping stay stable for ruby.
+    float sx=stage.surfaceW/1280.f,sy=stage.surfaceH/720.f;
+    auto &edges=pc.edges;
     glEnable(GL_SCISSOR_TEST);
-    part(0, edge.top, float(tex.w));
-    part(edge.top, edge.bottom, edge.x);
+    for (size_t i=0;i<edges.size();) {
+        unsigned alpha=pc.letterAlpha(i);
+        if (!alpha) break;
+        auto &edge=edges[i];
+        size_t end=i+1;
+        while(end<edges.size() && edges[end].top==edge.top &&
+              pc.letterAlpha(end)==alpha) ++end;
+        bool first=!i || edges[i-1].top!=edge.top;
+        bool last=end==edges.size() || edges[end].top!=edge.top;
+        int l=first ? int(x*sx)-2 : int(roundf((x+edges[i-1].x*grid)*sx))+1;
+        int r=last ? int(ceilf((x+tex.w*scale)*sx))+2 :
+                     int(roundf((x+edges[end-1].x*grid)*sx))+1;
+        int low=int(roundf((720-y-edge.bottom*grid)*sy))-2;
+        int high=int(roundf((720-y-edge.top*grid)*sy))+(edge.top?-2:2);
+        if (end==edges.size()) low=int(floorf((720-y-tex.h*scale)*sy))-2;
+        if (r>l && high>low) {
+            glScissor(l,low,r-l,high-low);
+            paint(alpha);
+        }
+        i=end;
+    }
     glDisable(GL_SCISSOR_TEST);
 #else
     paint();
@@ -185,6 +471,14 @@ void drawDialogue() {
 }
 bool desktopScreen() {
     captureSlot();
+    if (tab == Music || tab == Movies) {
+        mediaScreen();
+        return true;
+    }
+    if (tab == Album) {
+        albumScreen();
+        return true;
+    }
     if (tab == Tips) {
         tipsScreen();
         return true;
@@ -197,34 +491,24 @@ bool desktopScreen() {
         startupScreen();
         return true;
     }
-    if (pc.phone != Pc::Off) {
-        tell(OCHA_NOTICE_MODAL, "1");
-        if (stage.ready)
-            stage.scene(arc, player, previous, fade, u64(elapsed), u64(previousTime));
-        stage.drawColorRect(0, 0, 1280, 720, 0x66000000);
-        float y = phoneOffset();
-        chip("phone", 0, 0, 555, 960, 706, y, 436, 754);
-        if (stage.ready && pc.phone == Pc::Home)
-            stage.picture(arc, "wall/" + to_string(collection.wallpaper), 766, 165 + y, 325, 378);
-        else
-            chip("phone", 2656, 288, 410, 464, 766, 165 + y, 325, 378);
-        chip("phone", 2656, 0, 414, 48, 766, 131 + y, 325, 37);
-        ink(Pc::calendar(player.date), 800, 134 + y, 22, 248, white, true);
-        if (pc.phone == Pc::Home) {
-            stage.drawColorRect(766, 409 + y, 325, 134, 0xaa000000);
-            const char *options[] = {"邮件", "通讯录", "@channel", "手机设置"};
-            label(options[clamp(focus, 0, 3)], 766, 413 + y, 22, 325, white, true);
-        } else if (pc.phone == Pc::Contacts) {
-            ink("通讯录", 785, 188 + y, 29, 290, white, true);
-            if (size_t(pc.address) < arc.contacts.size()) {
-                auto &[name, number] = arc.contacts[pc.address];
-                run(name, 794, 267 + y, 275, 45, 30);
-                run(number, 794, 327 + y, 275, 34, 24);
-                label(to_string(pc.address + 1) + " / " + to_string(arc.contacts.size()), 789,
-                      387 + y, 20, 277, cyan, true);
-            }
-        } else
-            ink("手机设置", 780, 207 + y, 29, 294, white, true);
+    if (pc.dialHelp) {
+        tell(OCHA_NOTICE_MODAL,"1");
+        if (stage.ready) {
+            sceneWithMovie(true);
+            phoneCalendar();
+            stage.drawColorRect(0,0,1280,720,0x70000000);
+            chip("data01",0,1270,795,259,184,228,912,174);
+            for (int i=0;i<5;++i)
+                pcText(arc.dialInstructions[i],327,354+51*i,48,1266);
+        }
+        return true;
+    }
+    if (forumPanel()) {
+        boardScreen();
+        return true;
+    }
+    if (mobilePanel()) {
+        mobileScreen();
         return true;
     }
     if (pc.help >= 0) {
@@ -234,6 +518,11 @@ bool desktopScreen() {
         if (arc.find(name)) {
             if (stage.ready)
                 stage.picture(arc, name);
+            for (int i = 0; i < 2; ++i) {
+                auto r = layout::help[1 + i];
+                pcChip("savemenu", 1920 + 87 * int(pc.help != i), 228, 84, 40, r.x - 12, r.y - 3);
+            }
+            prompt(Prompt::Help);
         } else {
             label(pc.help ? "手柄操作" : "键盘与鼠标", 144, 80, 38, 932, cyan);
             const char *keyboard[] = {
@@ -256,106 +545,34 @@ bool desktopScreen() {
         return true;
     }
     if (panel == Panel::Settings) {
-        backdrop("config");
-        chip("config", pc.config * 956, 1136, 940, 892, 54, 60, 627, 595, 0xffffffff);
-        if (!pc.config) {
-            label("由宿主管理", 414, 281, 22, 193, 0xff4f4a44, true);
-            stage.drawColorRect(349, 321, 277, 38, 0xffd8d6cb);
-            label("跟随设备", 403, 321, 22, 200, 0xff4f4a44, true);
-        }
-        ink(to_string(pc.config + 1) + " / 3", 702, 664, 24, 150);
+        configScreen();
         return true;
     }
     if (pc.system) {
         tell(OCHA_NOTICE_MODAL, "1");
         if (stage.ready) {
-            stage.scene(arc, player, previous, fade, u64(elapsed), u64(previousTime));
+            sceneWithMovie(false);
             drawDialogue();
+            for (int i = 0; i < 2; ++i)
+                pcChip("data01", 110 * i, 720, 110, 44, 110 * i, 1036);
+            pcChip("data01", 2327, 0, 516, 753, 0, 0);
+            pcChip("data01", 2845, 0, 227, 753, 1693, 0);
+            pcChip("data01", 1270, 39, 65, 716, 102, 165);
         }
         prompt(Prompt::Select);
         return true;
     }
     return false;
 }
-void drawSetting(const Button &b, bool selected) {
-    const auto &s = pc.settings;
-    int id = b.command;
-    if (selected)
-        stage.drawColorRect(b.x, b.y, b.w, b.h, 0x50e78a28);
-    float y = b.y + b.h * .5f;
-    if (id >= Pc::VoiceToggle && id < Pc::VoiceToggle + 12) {
-        if (!s.voice[id - Pc::VoiceToggle])
-            stage.drawColorRect(b.x, b.y, b.w, b.h, 0xb7333333);
-        return;
-    }
-    int value = -1, maxValue = 5;
-    float left = 358, right = 603;
-    if (id >= Volume && id < Volume + 3)
-        value = saves.volume[id - Volume];
-    if (id == Pc::MovieVolume)
-        value = s.movie;
-    if (id == Pc::Rate || id == Speed) {
-        left = 338;
-        right = 592;
-        maxValue = 4;
-        value = id == Speed ? saves.speed : s.textSpeed;
-    }
-    if (id >= Pc::VoiceCell && id < Pc::VoiceCell + 12) {
-        value = s.voice[id - Pc::VoiceCell];
-        left = 367;
-        right = 608;
-    }
-    if (value >= 0) {
-        float x = left + (right - left) * value / maxValue;
-        stage.drawColorRect(left, y - 2, right - left, 4, 0xff847f77);
-        stage.drawColorRect(left, y - 2, x - left, 4, 0xff8a3817);
-        stage.drawColorRect(x - 6, y - 11, 12, 22, 0xff54291b);
-        stage.drawColorRect(x - 4, y - 9, 8, 18, 0xffc36b3d);
-        return;
-    }
-    string status;
-    if (id == SkipRead)
-        status = progress.skipAll ? "全部" : "仅已读";
-    else if (id == Pc::ToggleAutoSave)
-        status = s.autoSave == 0 ? "OFF" : s.autoSave == 1 ? "剧本切换" : "切换及选择";
-    else {
-        bool on = id == Pc::ToggleSync    ? s.sync
-                  : id == Pc::ToggleVoice ? s.skipVoice
-                  : id == Pc::TogglePhone ? s.phoneStop
-                                          : s.tips;
-        status = on ? "ON" : "OFF";
-    }
-    label(status, 430, y - 14, 23, 192, 0xff6a3220, true);
-}
 bool desktopButton(const Button &b, bool selected) {
-    if (pc.intro != Pc::Ready || hasPrompt() || tab == Tips || (tab == Records && !pc.achievements))
+    if (pc.intro != Pc::Ready || hasPrompt() || tab == Music || tab == Movies || tab == Album || tab == Tips || (tab == Records && !pc.achievements))
         return true;
     if (pc.help >= 0)
-        return false;
+        return true;
     int id = b.command;
-    if (pc.phone != Pc::Off) {
-        if (id == Pc::PhoneReturn) {
-            ink("返回", b.x, b.y + 16 + phoneOffset(), 22, b.w, white, true);
-            return true;
-        }
-        if (pc.phone == Pc::Home) {
-            int index = clamp(int((b.x - 770) / 82), 0, 3);
-            chip("phone", 2675 + index * 102, index == focus ? 1428 : 1320, 88, 92, b.x + 7,
-                 b.y + 9 + phoneOffset(), 66, 67);
-            return true;
-        }
-        selected |= (focus == 0 && id == Tabs + int(Wallpaper)) ||
-                    (focus == 1 && id == Tabs + int(Ringtone));
-        stage.drawColorRect(b.x, b.y + phoneOffset(), b.w, b.h, selected ? 0xe5497ca1 : 0xb0101d3a);
-        ink(b.label, b.x, b.y + 17 + phoneOffset(), 23, b.w, white, true);
+    if (hidden || mobilePanel() || forumPanel() || fileIndex>=0 || pc.dialHelp || mailPause())
         return true;
-    }
-    if (panel == Panel::Settings && id != Pc::PrevSetting && id != Pc::NextSetting &&
-        id != Pc::ResetPage && id != Close) {
-        drawSetting(b, selected);
-        return true;
-    }
-    if (panel == Panel::Load || panel == Panel::Save)
+    if (panel == Panel::Load || panel == Panel::Save || panel == Panel::Settings)
         return true;
     if (tab != Closed || panel != Panel::None || hidden || fileIndex >= 0)
         return false;
@@ -382,19 +599,21 @@ bool desktopButton(const Button &b, bool selected) {
     }
     if (pc.system) {
         int i = clamp(int(roundf((b.y * 1.5f - 177) / 57)), 0, 11);
-        auto r = layout::system[i];
+        float y = 177.5f + 56 * i;
         selected = pressed ? pressed == b.command : focus == i;
         // These three strips contain the icon silhouette, normal and lit states.
         int v = i * 65;
-        pcChip("data01", 759, v, 63, 65, r.x - 1, r.y - 2);
-        pcChip("data01", selected ? 918 : 839, v, 63, 65, r.x, r.y - 4);
+        pcChip("data01", 759, v, 63, 65, 101, y + 1);
+        pcChip("data01", selected ? 918 : 839, v, 63, 65, selected ? 100.5f : 102, y);
         if (selected)
-            pcChip("data01", 995, v, 243, 65, r.x + 64, r.y - 4);
+            pcChip("data01", 995, v, 243, 65, 153, y);
         return true;
     }
     if (!player.choices.empty())
         return false;
     if (id == OCHA_ACT_AUTO || id == OCHA_ACT_SKIP) {
+        if (fastStep() && pc.skipTicks<2) return true;
+        if (fastStep()) selected=false;
         auto r = layout::dialogue[id == OCHA_ACT_AUTO ? 1 : 2];
         pcChip("data01", id == OCHA_ACT_AUTO ? 0 : 110, selected ? 764 : 720, 110, 44, r.x, r.y);
         return true;
@@ -402,10 +621,21 @@ bool desktopButton(const Button &b, bool selected) {
     if (id == Pc::System || id == Replay || id == Pc::Handset)
         return true;
     if (id == LatestTip) {
-        chip("data01", 1443, 0, 762, 100, b.x, b.y, b.w, b.h);
-        if (player.latestTip < arc.tips.size())
-            run(arc.tips[player.latestTip].title, b.x + 251, b.y + 12, 219, 28);
+        tipNotice();
         return true;
     }
     return false;
+}
+void tipNotice() {
+    if (!pc.settings.tips || pc.tipSeconds<=0 || pc.noticeTip>=arc.tips.size()) return;
+    const float fadeOut=1-pc.tipOffsetTicks()/16.f;
+    const float y=pc.tipTop()+63.5f;
+    pcChip("data01", 1459, 0, 747, 100, 571, float(pc.tipTop()), (u32(192 * fadeOut) << 24) | 0xffffff);
+    // The ticker uses black double corner brackets and plain blue text.
+    // Its right bracket follows the measured caption, including half-width glyphs.
+    u32 ink = u32(255 * fadeOut) << 24;
+    pcText(PcText::glyph(218), 601.5f, y, 30, 30, ink, false, false);
+    float width = pcText(arc.tips[pc.noticeTip].title, 615, y, 30, 672,
+                         ink | 0x0e87cf, false, false);
+    pcText(PcText::glyph(219), 615 + width, y, 30, 30, ink, false, false);
 }

@@ -185,25 +185,21 @@ struct Machine {
         return false;
     }
     bool restore(const Book &arc, const string &, const Bookmark &saved) {
-        if (saved.count || !saved.page || saved.page > 50000)
+        if (!saved.valid(50000, 0))
             return false;
         book = &arc;
-        while (mark.page < saved.page)
-            if (!step())
-                return false;
-        return true;
+        return saved.replayLinear(*this);
     }
 };
 struct Runtime : Reader<Machine, Book> {
     Runtime() : Reader("yuris") {}
     int onParse(ocha_session env) {
-        stop();
-        string dict = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(dict.c_str()))
+        string dict;
+        if (!beginParse(env, dict))
             return OCHA_API_ERROR;
         if (lower(dict).ends_with(".ypf"))
             return ocha_index_game(env, inspectHeader);
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         auto base = dict.substr(0, dict.rfind('/') + 1);
         auto list = ocha_list_files(env, ".ybn");
         char item[1025];
@@ -235,9 +231,7 @@ struct Runtime : Reader<Machine, Book> {
         }
         if (!check.ended)
             return ocha_index_only(env, "YSTB 翻页指令缺失或超限");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "YU-RIS YSTB");
-        return OCHA_READY;
+        return ready(env, "YU-RIS YSTB");
     }
 };
 } // namespace yuris

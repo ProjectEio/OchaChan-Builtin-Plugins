@@ -7,11 +7,9 @@ namespace nekopack {
 struct Runtime : Reader<Player, Script> {
     Runtime() : Reader("nekopack") {}
     int onParse(ocha_session env) {
-        stop();
-        path = ocha_data_dir(env);
-        entry = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(entry.c_str()))
+        if (!beginParse(env, entry))
             return OCHA_API_ERROR;
+        const string path = ocha_data_dir(env);
         auto full = path + "/" + entry;
         if (lower(entry).ends_with(".dat")) {
             ocha::pack::MountedPack pack;

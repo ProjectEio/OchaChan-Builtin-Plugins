@@ -5,10 +5,6 @@ namespace ocha::playback {
 namespace {
 struct TaggedStory : Story {
     using Attributes = map<string, string>;
-    struct Link {
-        string file, target, expression;
-    };
-    vector<Link> links;
     map<string, string> characters;
     void indexLine(const string &l, size_t i) override {
         if (l.starts_with("*")) labels[labelName(l)] = i + 1;
@@ -32,13 +28,7 @@ struct TaggedStory : Story {
         }
         return false;
     }
-    void selectTarget(const string &) override {
-        if (selected < 1 || size_t(selected) > links.size()) {
-            failed = true;
-            return;
-        }
-        auto link = links[selected - 1];
-        links.clear();
+    void choose(const StoryChoice &link) override {
         if (!link.expression.empty() && !story_extra::assignVar(vars, link.expression)) {
             failed = true;
             return;
@@ -252,11 +242,12 @@ struct TaggedStory : Story {
             if (tag == "jump" || remember()) transfer(kv["storage"], kv["target"]);
         } else if (tag == "return") returnFromCall();
         else if (tag == "glink" || tag == "link") {
-            if (choices.empty()) links.clear();
-            links.push_back({kv["storage"], kv["target"], kv["exp"]});
-            option(kv.count("text") ? kv["text"] : kv["target"], "#" + to_string(links.size()));
-            if (!failed && kv.count("x") && kv.count("y") && kv["x"] != "auto") {
-                auto &c = choices.back();
+            option(kv.count("text") ? kv["text"] : kv["target"], kv["target"]);
+            if (failed) return;
+            auto &c = choices.back();
+            c.file = std::move(kv["storage"]);
+            c.expression = std::move(kv["exp"]);
+            if (kv.count("x") && kv.count("y") && kv["x"] != "auto") {
                 c.x = number(kv["x"]) * 1280 / width;
                 c.y = number(kv["y"]) * 720 / height;
                 c.w = clamp(number(kv["width"], 280) * 1280 / width, 32.f, 1280.f);

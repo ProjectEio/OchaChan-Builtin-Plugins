@@ -329,10 +329,13 @@ struct Runtime : Interface {
         return 0;
     }
     int onSurface(ocha_session h, ocha_event e) {
+        if (!e->window)
+            mixer.device.close();
         return output.attach(h, e->window, paused) ? 0 : OCHA_EVENT_ERROR;
     }
     int onPause(ocha_session, ocha_event) {
         paused = true;
+        mixer.device.close();
         mixer.paused = true;
         return 0;
     }
@@ -359,6 +362,8 @@ struct Runtime : Interface {
                      vm.time < vm.flash.start + vm.flash.duration;
         for (const auto &[id, l] : vm.layers)
             timed |= l.active(vm.time) || l.voicePass >= 0;
+        if (!mixer.device.update(mixer, output.attached && !paused))
+            ocha_notify(h, OCHA_NOTICE_MESSAGE, "无法打开或写入 Android 音频设备");
         ocha_request_frames(h, running && (timed || automatic));
         if (!render(mixer.speech.load()) && !failed)
             block("Taskforce 图层或动画解码失败");

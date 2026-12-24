@@ -1,5 +1,7 @@
 #pragma once
 #include "typeset.hpp"
+#include "bitmap.hpp"
+#include "slots.hpp"
 #include <array>
 
 namespace supernekox {
@@ -136,14 +138,31 @@ struct Cursor {
     }
 };
 
+struct Player;
 struct Program : Resources, Typeset {
+    shared_ptr<const Player> checkpoint;
     Module boot;
+    SlotBank slots;
+    bool interactive=false;
+    u32 bootHash=0;
     map<string, ocha::pack::MountedPack> archives;
     // Only members explicitly addressed by SNX commands are loaded.
     using Key = pair<string, int>;
     mutable map<Key, Module> scripts;
     mutable map<Key, vector<string>> records;
     mutable size_t loaded = 0;
+    mutable map<Key,weak_ptr<const Image>> pictures;
+    Bitmap picture(const Key &key) const {
+        if (auto it=pictures.find(key);it!=pictures.end())
+            if (auto img=it->second.lock()) return img;
+        auto file=archives.find(key.first);
+        Bytes bytes;
+        if(file==archives.end() || key.second<0 ||
+            !readMember(file->second,key.second,bytes)) return {};
+        auto img=bitmap(bytes);
+        if(img) pictures[key]=img;
+        return img;
+    }
     mutable string error;
     bool parse(Bytes input) {
         Bytes data;
@@ -151,7 +170,7 @@ struct Program : Resources, Typeset {
             data = std::move(input);
         else if (!unpackSnx(input, data))
             return false;
-        fingerprint = ocha::runtime::fnv1a(data.data(), u32(data.size()));
+        fingerprint = bootHash = ocha::runtime::fnv1a(data.data(), u32(data.size()));
         return boot.parse(std::move(data));
     }
     bool fetch(const Key &key, Bytes &data) const {
@@ -192,6 +211,7 @@ struct Program : Resources, Typeset {
         return &records.emplace(key, std::move(rows)).first->second;
     }
     void finishFingerprint() {
+        fingerprint=bootHash;
         auto mix = [&](u8 v) { fingerprint = (fingerprint ^ v) * 16777619u; };
         auto addKey = [&](const Key &key) {
             for (u8 c : key.first)
@@ -200,6 +220,17 @@ struct Program : Resources, Typeset {
             for (unsigned i = 0; i < 32; i += 8)
                 mix(u8(u32(key.second) >> i));
         };
+        for(const auto &[name,pack]:archives){
+            addKey({name,int(pack.entries.size())});
+            for(const auto &e:pack.entries) {
+                for(unsigned n=0;n<32;n+=8) {
+                    mix(u8(e.offset>>n));mix(u8(e.size>>n));
+                }
+            }
+        }
+        // A windowed script can visit other modules at any time. The save
+        // identity must not depend on which assets the caller has cached.
+        if(interactive)return;
         for (auto &[key, unit] : scripts) {
             addKey(key);
             for (u8 c : unit.bytes)

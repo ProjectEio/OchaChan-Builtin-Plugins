@@ -4,7 +4,7 @@
 namespace ocha::playback {
 namespace {
 struct VNDS : Story {
-    void selectTarget(const string &) override { vars["selected"] = to_string(selected); }
+    void choose(const StoryChoice &choice) override { vars["selected"] = to_string(choice.result); }
     string expand(const string &s) const { return story_extra::expand(vars, s, '{', '}'); }
     void indexLine(const string &l, size_t i) override {
         if (l.starts_with("label "))
@@ -45,7 +45,7 @@ struct VNDS : Story {
             failed = !story_extra::assignVar(vars, trim(line.substr(6)));
         } else if (a[0] == "choice") {
             for (auto &v : split(line.substr(7), "|"))
-                option(expand(trim(v)), "selected");
+                option(expand(trim(v)));
         } else if (a[0] == "if") {
             if (!evalSimpleCondition(line.substr(2))) skipBlock("if", "else", "fi", true);
         } else if (a[0] == "music") {

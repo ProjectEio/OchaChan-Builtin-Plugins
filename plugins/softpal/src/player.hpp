@@ -277,21 +277,11 @@ struct Machine {
         return false;
     }
     bool restore(const Game &arc, const string &, const Bookmark &saved) {
-        if (!saved.page || saved.page > 50000 || saved.count > saved.answers.size())
+        if (!saved.valid(50000))
             return false;
         game = &arc;
         pc = le(game->script.data() + 8);
-        while (mark.page < saved.page) {
-            int pick = -1;
-            if (!choices.empty()) {
-                if (mark.count >= saved.count)
-                    return false;
-                pick = saved.answers[mark.count];
-            }
-            if (!step(pick))
-                return false;
-        }
-        return mark.count == saved.count;
+        return saved.replayChoices(*this);
     }
     // Reject the whole game if a reachable option would run an unsupported
     // command. Branch states share only immutable input bytes.
@@ -330,12 +320,11 @@ struct Machine {
 struct Runtime : Reader<Machine, Game> {
     Runtime() : Reader("softpal") {}
     int onParse(ocha_session env) {
-        stop();
-        string source = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(source.c_str()) || !lower(source).ends_with(".src"))
+        string source;
+        if (!beginParse(env, source) || !lower(source).ends_with(".src"))
             return ocha_index_only(
                 env, "VAFS 只有资源，运行需要 Sv20 Script.src、Point.dat 和 Text.dat");
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         auto root = source.substr(0, source.rfind('/') + 1);
         for (auto ext : {".dat", ".src"}) {
             auto list = ocha_list_files(env, ext);
@@ -360,9 +349,7 @@ struct Runtime : Reader<Machine, Game> {
         if (!check.restore(arc, entry, Bookmark{1}) || !check.validate(nodes, ops))
             return ocha_index_only(env,
                                    check.error.empty() ? "未到达文本或选项" : check.error.c_str());
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "Softpal Sv20");
-        return OCHA_READY;
+        return ready(env, "Softpal Sv20");
     }
 };
 } // namespace softpal

@@ -1,202 +1,268 @@
 #pragma once
-#include "archive_index.hpp"
-#include "runtime/scene_state.hpp"
-#include "inflate_zlib.hpp"
+#include "events.hpp"
 
 namespace giga {
-using namespace ocha::playback;
-using ocha::pack::be32;
-using ocha::pack::be64;
-
-// AVGEngine V2 moacode.mwb. GxpBinaryReader describes the typed lists,
-// vm_analysis.md (SuQiandYing/MyVisualNovelTransTools/Astronauts) their command ids.
-struct Stream {
-    const Bytes &data;
-    size_t pos = 0;
-    bool tag(u8 expected) {
-        if (pos == data.size() || data[pos] != expected)
-            return false;
-        ++pos;
-        return true;
-    }
-    bool value(u8 kind, u32 &v) {
-        if (!tag(kind) || data.size() - pos < 4)
-            return false;
-        v = be32(data.data() + pos);
-        pos += 4;
-        return true;
-    }
-    bool number(u8 kind, u32 expected) {
-        u32 v;
-        return value(kind, v) && v == expected;
-    }
-    bool list(u32 &count) { return value(0x20, count) && count <= 65536; }
-    bool stringValue(string &s) {
-        u32 n;
-        if (!value(0x1a, n) || n > 16384 || n >= data.size() - pos || data[pos + n])
-            return false;
-        const auto *p = data.data() + pos;
-        for (u32 i = 0; i < n;) {
-            u8 lead = p[i++];
-            if (!lead)
-                return false;
-            if (lead < 128)
-                continue;
-            if (lead < 0xc2 || lead > 0xf4)
-                return false;
-            unsigned len = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
-            if (n - i < len || (lead == 0xe0 && p[i] < 0xa0) || (lead == 0xed && p[i] >= 0xa0) ||
-                (lead == 0xf0 && p[i] < 0x90) || (lead == 0xf4 && p[i] >= 0x90))
-                return false;
-            while (len--)
-                if ((p[i++] & 0xc0) != 0x80)
-                    return false;
-        }
-        s.assign(reinterpret_cast<const char *>(p), n);
-        pos += n + 1;
-        return true;
-    }
-    bool declarations(bool variables) {
-        u32 n, v;
-        if (!list(n))
-            return false;
-        for (u32 i = 0; i < n; ++i) {
-            string name, file;
-            if (!stringValue(name) || !value(5, v) || !value(5, v) || (variables && !value(5, v)) ||
-                !stringValue(file) || !value(5, v))
-                return false;
-        }
-        return tag(0x21);
-    }
-};
-
-struct Script : Resources {
-    vector<string> pages;
-    unordered_map<u32, string> functions;
-    bool command(Stream &s, u32 flags, u32 &commandId) {
-        if ((flags != 1 && flags != 5) || !s.number(6, 1) || !s.tag(7) || s.data.size() - s.pos < 8)
-            return false;
-        const auto id = be64(s.data.data() + s.pos);
-        s.pos += 8;
-        if (id != 910 && id != 911)
-            return false;
-        commandId = u32(id);
-        auto fn = functions.find(commandId);
-        if (fn == functions.end() || fn->second != (id == 910 ? "text" : "endtext"))
-            return false;
-        if (flags & 4) {
-            string literal;
-            if (!s.stringValue(literal) || literal != fn->second)
-                return false;
-        }
-        return true;
-    }
-    bool program(Stream &s) {
-        if (!s.declarations(false) || !s.declarations(true))
-            return false;
-        u32 count;
-        if (!s.list(count))
-            return false;
-        for (u32 i = 0; i < count; ++i) {
-            string name;
-            u32 id;
-            if (!s.stringValue(name) || !s.value(5, id) || !s.number(5, UINT32_MAX) ||
-                !s.number(5, 1) || !functions.emplace(id, std::move(name)).second)
-                return false;
-        }
-        string file;
-        if (!s.tag(0x21) || !s.number(0x20, 1) || !s.stringValue(file) || file.empty() ||
-            !s.declarations(false) || !s.declarations(true) || !s.list(count))
-            return false;
-        bool displaying = false;
-        size_t first = 0, outputBytes = 0;
-        string speaker;
-        for (u32 i = 0; i < count; ++i) {
-            u32 tokens, flags;
-            if (!s.list(tokens) || !tokens || !s.value(0x15, flags))
-                return false;
-            if (tokens == 1 && flags == 4) {
-                // A body page is P15(4) P06(8) STR inside an active text block.
-                string text;
-                if (!displaying || !s.number(6, 8) || !s.stringValue(text) || text.empty())
-                    return false;
-                if (!speaker.empty())
-                    text = "【" + speaker + "】\n" + text;
-                outputBytes += text.size();
-                if (outputBytes > 32u << 20 || text.size() > 16384)
-                    return false;
-                pages.push_back(std::move(text));
-            } else {
-                // Optional command marker (#). No other prefix has display semantics.
-                if (!flags) {
-                    if (tokens < 2 || !s.number(6, 0x23) || !s.value(0x15, flags))
-                        return false;
-                    --tokens;
-                }
-                u32 commandId;
-                if (!command(s, flags, commandId))
-                    return false;
-                if (commandId == 910) {
-                    if (displaying)
-                        return false;
-                    speaker.clear();
-                    if (tokens != 1 &&
-                        (tokens != 4 || !s.number(0x15, 0) || !s.number(6, 0x28) ||
-                         !s.number(0x15, 4) || !s.number(6, 5) || !s.stringValue(speaker) ||
-                         !s.number(0x15, 0) || !s.number(6, 0x29)))
-                        return false;
-                    first = pages.size();
-                    displaying = true;
-                } else {
-                    if (tokens != 1 || !displaying || first == pages.size())
-                        return false;
-                    displaying = false;
-                }
-            }
-            if (!s.tag(0x21))
-                return false;
-        }
-        return !displaying && !pages.empty() && s.tag(0x21) && s.tag(0x21) &&
-               s.pos == s.data.size();
-    }
-    bool parse(const Bytes &bytes) {
-        auto *h = bytes.data();
-        if (bytes.size() < 34 || memcmp(h, "ZMOA", 4) || le(h + 4) || le(h + 8) || le(h + 12) ||
-            le(h + 16) != 100 || !le(h + 20) || le(h + 24) != bytes.size() - 28)
-            return false;
-        Bytes payload;
-        if (!ocha::codec::inflateZlib(h + 28, bytes.size() - 28, payload, le(h + 20), 32u << 20,
-                                      true))
-            return false;
-        Stream s{payload};
-        fingerprint = ocha::runtime::fnv1a(bytes.data(), u32(bytes.size()));
-        return program(s);
-    }
-};
-struct Player {
-    static constexpr int width = 1280, height = 720;
-    Scene scene;
-    Bookmark mark;
-    const Script *script = nullptr;
+struct Player : EventState {
+    Bookmark mark{};
+    u32 pc = absent, steps = 0;
+    vector<u32> stack;
     vector<Choice> choices;
-    string text;
-    bool ended = false;
-    bool step(int choice = -1) {
-        if (!script || ended || choice != -1)
+    string text, chapter;
+    set<string> replays;
+    bool ended = false, hasDialogue = false, dialogueChoice = false, restoreAudio = false;
+    u32 voiceLine = 0;
+    bool begin(const Script &p, u32 entry) {
+        if (entry >= p.code.size())
             return false;
-        if (mark.page == script->pages.size()) {
-            ended = true;
-            return false;
-        }
-        text = script->pages[mark.page++];
+        program = &p;
+        pc = entry;
+        random = p.fingerprint;
+        data["RESULT"] = 0;
+        for (auto &name : p.vars)
+            data.emplace(name, 0);
         return true;
     }
-    bool restore(const Script &s, const string &, const Bookmark &m) {
-        if (!m.page || m.count || m.page > s.pages.size())
+    bool answer(int choice) {
+        if (choices.empty())
+            return choice == -1;
+        if (choice < 0 || size_t(choice) >= choices.size() || mark.count >= mark.answers.size())
             return false;
-        script = &s;
-        mark.page = m.page - 1;
-        return step();
+        if (dialogueChoice) {
+            dialog = choice == 0 ? 1 : 0;
+            dialogueChoice = false;
+        } else {
+            pc = u32(choices[choice].result);
+            pick = choice;
+        }
+        mark.answers[mark.count++] = u8(choice);
+        choices.clear();
+        return true;
+    }
+    bool branch(const Line &line, View row) {
+        auto op = line.action;
+        Int test = 1;
+        if (op == Action::If) {
+            if (!value(*program, row.subspan(1), test))
+                return false;
+            if (!test)
+                pc = line.target;
+            return true;
+        }
+        if (op == Action::Else) {
+            pc = line.target;
+            return true;
+        }
+        if (op == Action::GoIf || op == Action::CallIf || op == Action::ReturnIf) {
+            Arguments args;
+            if (!callArguments(row, args) || args.empty() || !value(*program, args[0], test))
+                return false;
+            if (!test)
+                return true;
+        }
+        if (op == Action::Return || op == Action::ReturnIf) {
+            if (stack.empty())
+                return false;
+            pc = stack.back();
+            stack.pop_back();
+            return true;
+        }
+        if (op == Action::Call || op == Action::CallIf) {
+            if (stack.size() >= 128)
+                return false;
+            stack.push_back(pc);
+        }
+        pc = line.target;
+        return true;
+    }
+    bool caption(u32 index, const Arguments &a) {
+        if (!stringAt(a, 0, speaker) || !stringAt(a, 1, track) || !stringAt(a, 2, actor))
+            return false;
+        if (!track.empty() && !program->sound(index, track))
+            return false;
+        if (actor.empty())
+            actor = speaker;
+        messageVisible = true;
+        voiceLine = 0;
+        return true;
+    }
+    bool body(const string &line) {
+        text = speaker.empty() ? line : "【" + speaker + "】\n" + line;
+        if (!voiceLine++)
+            scene.voice = track;
+        hasDialogue = shown = true;
+        messageVisible = true;
+        return !text.empty() && text.size() <= 16384;
+    }
+    bool question(const Arguments &a, bool dialogBox) {
+        int flags = 1;
+        if (a.empty() || a.size() > (dialogBox ? 2u : 1u) || !stringAt(a, 0, text) ||
+            text.empty() || !number(a, 1, flags, 1, 3, 1) || flags == 2)
+            return false;
+        hasDialogue = shown = true;
+        messageVisible = true;
+        if (dialogBox) {
+            if (flags == 3) {
+                dialogueChoice = true;
+                choices = {{"是", 1}, {"否", 0}};
+            } else
+                dialog = 1;
+        }
+        return true;
+    }
+    bool instruction(u32 index) {
+        auto &line = program->code[index];
+        auto row = program->tokens(line);
+        pc = line.next;
+        using enum Action;
+        switch (line.action) {
+        case Empty:
+        case Declare:
+        case Label:
+        case Block:
+        case Close:
+        case MenuTargets:
+            return true;
+        case Go:
+        case GoIf:
+        case Call:
+        case CallIf:
+        case Return:
+        case ReturnIf:
+        case If:
+        case Else:
+            return branch(line, row);
+        case Set:
+            return assign(*program, row);
+        case End:
+            pc = absent;
+            stack.clear();
+            return true;
+        case EndText:
+            speaker.clear();
+            actor.clear();
+            track.clear();
+            return true;
+        case Body:
+            return body(row.front().spelling);
+        case Layer:
+            return layer(index, row.front().spelling);
+        case Menu: {
+            auto &m = program->menus.at(index);
+            for (size_t i = 0; i < m.destinations.size(); ++i)
+                choices.push_back({m.captions[i], int(m.destinations[i])});
+            shown = true;
+            return true;
+        }
+        case Extension:
+        case Object: {
+            auto &v = row[commandIndex(row)];
+            string name = v.kind == Symbol::Call ? program->function(v) : v.spelling;
+            return program->report(index, "未实现命令 " + name);
+        }
+        default:
+            break;
+        }
+        Arguments args;
+        if (!callArguments(row, args))
+            return false;
+        switch (line.action) {
+        case Party:
+            return party(program->function(row[commandIndex(row)]), args);
+        case Progress:
+            return progress(program->function(row[commandIndex(row)]), args);
+        case Notice:
+            return question(args, false);
+        case Text:
+            return caption(index, args);
+        case Dialog:
+        case Message:
+            return question(args, line.action == Dialog);
+        case Title:
+            return args.size() == 1 && stringAt(args, 0, chapter);
+        case Record: {
+            string id;
+            if (args.size() != 1 || !stringAt(args, 0, id) || id.empty())
+                return false;
+            replays.insert(std::move(id));
+            return true;
+        }
+        case EndRecord:
+            return args.empty();
+        case Save:
+            return program->report(index, "未实现脚本自动存档");
+        default:
+            return media(index, line.action, args, row);
+        }
+    }
+    bool step(int choice = -1) {
+        if (!program || ended || !answer(choice))
+            return false;
+        resetPage();
+        restoreAudio = false;
+        text.clear();
+        u32 startStep = steps;
+        while (pc != absent) {
+            auto index = pc;
+            if (pc >= program->code.size() || ++steps > 4000000 || steps - startStep > 100000)
+                return program->report(index, "执行步数或目标超限");
+            if (!instruction(index))
+                return program->report(index, "命令参数或状态不支持");
+            if (shown) {
+                if (++mark.page > 200000)
+                    return program->report(index, "页数超限");
+                return true;
+            }
+        }
+        if (!stack.empty())
+            return program->report(absent, "子程序没有返回");
+        ended = true;
+        return false;
+    }
+    bool restore(const Script &p, const string &, const Bookmark &m) {
+        if (!m.valid(200000) || !begin(p, p.start) || !m.replayChoices(*this))
+            return false;
+        restoreAudio = true;
+        return true;
+    }
+    static bool validate(const Script &p) {
+        Player fresh;
+        if (!fresh.begin(p, p.start))
+            return false;
+        struct Branch {
+            Player state;
+            int choice;
+        };
+        vector<Branch> todo;
+        todo.push_back({std::move(fresh), -1});
+        size_t total = 0, branches = 0;
+        while (!todo.empty()) {
+            auto [vm, answer] = std::move(todo.back());
+            todo.pop_back();
+            while (true) {
+                auto previous = vm.steps;
+                bool more = vm.step(answer);
+                total += vm.steps - previous;
+                if (total > 6000000)
+                    return p.report(vm.pc, "路径校验超限");
+                if (!more) {
+                    if (!vm.ended || !vm.hasDialogue)
+                        return p.report(vm.pc, "剧情无法到达正文或结尾");
+                    break;
+                }
+                if (vm.choices.empty()) {
+                    answer = -1;
+                    continue;
+                }
+                if (vm.mark.count >= vm.mark.answers.size() ||
+                    todo.size() + vm.choices.size() > 128 ||
+                    (branches += vm.choices.size()) > 10000)
+                    return p.report(vm.pc, "选项校验超限");
+                for (size_t i = vm.choices.size(); i > 1; --i)
+                    todo.push_back({vm, int(i - 1)});
+                answer = 0;
+            }
+        }
+        return true;
     }
 };
 } // namespace giga

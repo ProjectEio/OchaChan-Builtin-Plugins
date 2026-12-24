@@ -67,6 +67,18 @@ struct PcText {
         }
         return out;
     }
+    static bool hasRuby(string_view line) {
+        // The same byte can occur in the low half of a glyph index.
+        for (size_t i=0;i<line.size();) {
+            u8 tag=u8(line[i++]);
+            if (tag==9) return true;
+            if (tag>=128 || tag==4) ++i;
+        }
+        return false;
+    }
+    static int phoneAdvance(unsigned id, int size=48) {
+        return id>0 && id<128 ? size/2 : size;
+    }
     static int advance(unsigned id, int size = 48) {
         return id < std::size(layout::advance) ? (layout::advance[id] * size + 16) / 32 : size;
     }

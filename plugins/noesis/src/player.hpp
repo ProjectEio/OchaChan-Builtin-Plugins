@@ -229,17 +229,11 @@ struct Machine {
         return false;
     }
     bool restore(const Script &s, const string &entry, const Bookmark &saved) {
-        if (!saved.page || saved.page > 50000 || saved.count > 32)
+        if (!saved.valid(50000, 32))
             return false;
         game = &s;
         code = &s.modules.at(entry);
-        while (mark.page < saved.page) {
-            if (!choices.empty() && mark.count >= saved.count)
-                return false;
-            if (!step(choices.empty() ? -1 : int(saved.answers[mark.count])))
-                return false;
-        }
-        return mark.count == saved.count;
+        return saved.replayChoices(*this);
     }
     bool check(u32 &remaining, u32 &bytes, int pick = -1) {
         for (;;) {
@@ -265,11 +259,10 @@ struct Machine {
 struct Runtime : Reader<Machine, Script> {
     Runtime() : Reader("noesis") {}
     int onParse(ocha_session env) {
-        stop();
-        string boot = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(boot.c_str()) || !lower(boot).ends_with(".s"))
+        string boot;
+        if (!beginParse(env, boot) || !lower(boot).ends_with(".s"))
             return ocha_index_only(env, "需要独立的 IGScript start.s，暂不支持 IGA0 包");
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         auto base = boot.substr(0, boot.rfind('/') + 1);
         entry = resourceName(boot.substr(base.size()));
         auto list = ocha_list_files(env, ".s");
@@ -291,9 +284,7 @@ struct Runtime : Reader<Machine, Script> {
         u32 limit = test.budget, bytes = test.storage;
         if (!test.check(limit, bytes) || !test.mark.page)
             return ocha_index_only(env, "IGScript 分支未正常结束或没有输入");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "Noesis IGScript");
-        return OCHA_READY;
+        return ready(env, "Noesis IGScript");
     }
 };
 } // namespace noesis

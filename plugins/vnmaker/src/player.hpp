@@ -225,30 +225,23 @@ struct Machine {
     }
     bool restore(const Resources &arc, const string &entry, const Bookmark &saved) {
         files = &arc;
-        if (!saved.page || saved.page > 100000 || saved.count > saved.answers.size() || !enter(entry))
+        if (!saved.valid(100000) || !enter(entry))
             return false;
-        while (mark.page < saved.page) {
-            if (!choices.empty() && mark.count >= saved.count)
-                return false;
-            if (!step(choices.empty() ? -1 : saved.answers[mark.count]))
-                return false;
-        }
-        return mark.count == saved.count;
+        return saved.replayChoices(*this);
     }
 };
 
 struct Runtime : Reader<Machine> {
     Runtime() : Reader("vnmaker") {}
     int onParse(ocha_session env) {
-        stop();
-        string selected = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(selected.c_str()))
+        string selected;
+        if (!beginParse(env, selected))
             return OCHA_DECLINED;
         auto pos = lower(selected).rfind("data/");
         if (pos == selected.npos)
             return OCHA_DECLINED;
         string root = selected.substr(0, pos);
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         for (auto ext :
              {".json", ".json.js", ".png", ".jpg", ".webp", ".bmp", ".jpeg", ".ogg", ".wav"}) {
             auto files = ocha_list_files(env, ext);

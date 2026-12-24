@@ -218,27 +218,19 @@ struct Machine {
         return false;
     }
     bool restore(const Program &p, const string &, const Bookmark &saved) {
-        if (!saved.page || saved.page > p.code.size() || saved.count > saved.answers.size())
+        if (!saved.valid(p.code.size()))
             return false;
         file = &p;
-        while (mark.page < saved.page) {
-            if (!choices.empty() && mark.count >= saved.count)
-                return false;
-            if (!step(choices.empty() ? -1 : int(saved.answers[mark.count])))
-                return false;
-        }
-        return mark.count == saved.count;
+        return saved.replayChoices(*this);
     }
 };
 struct Runtime : Reader<Machine, Program> {
     Runtime() : Reader("ddsystem") {}
     static int index(ocha_session env);
     int onParse(ocha_session env) {
-        stop();
-        entry = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(entry.c_str()))
+        if (!beginParse(env, entry))
             return OCHA_API_ERROR;
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         auto full = path + "/" + entry;
         auto n = fileSize(full);
         Entry script{};
@@ -269,9 +261,7 @@ struct Runtime : Reader<Machine, Program> {
         Machine test;
         if (!test.restore(arc, entry, Bookmark{1}))
             return ocha_index_only(env, "DDWu 没有交互画面");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "DDSystem DDWu 05.15");
-        return OCHA_READY;
+        return ready(env, "DDSystem DDWu 05.15");
     }
 };
 } // namespace ddsystem

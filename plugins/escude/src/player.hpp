@@ -342,7 +342,7 @@ struct Machine {
         return run(pick, limit);
     }
     bool restore(const Program &p, const string &, const Bookmark &s) {
-        if (!s.page || s.page > 50000 || s.count > s.answers.size())
+        if (!s.valid(50000))
             return false;
         game = &p;
         u32 total = 250000;
@@ -384,11 +384,9 @@ struct Machine {
 struct Runtime : Reader<Machine, Program> {
     Runtime() : Reader("escude") {}
     int onParse(ocha_session env) {
-        stop();
-        entry = ocha_get(env, OCHA_FIELD_ENTRY);
-        path = ocha_data_dir(env);
-        if (!ocha_valid_path(entry.c_str()))
+        if (!beginParse(env, entry))
             return OCHA_API_ERROR;
+        const string path = ocha_data_dir(env);
         auto base = entry.substr(0, entry.rfind('/') + 1);
         Entry main{}, cast{};
         auto accept = [&](string name, Entry item) {
@@ -452,9 +450,7 @@ struct Runtime : Reader<Machine, Program> {
             return ocha_index_only(env, "enum_scr.bin 人物表无效");
         if (!Machine{}.validate(arc))
             return ocha_index_only(env, "ESCR1_00 存在不可执行的分支、表达式或调用");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "Escu:de ESCR1_00");
-        return OCHA_READY;
+        return ready(env, "Escu:de ESCR1_00");
     }
 };
 } // namespace escude

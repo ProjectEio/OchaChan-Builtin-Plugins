@@ -112,7 +112,7 @@ inline bool readUnit(Bytes data, Bytes &result) {
     result = std::move(data);
     return true;
 }
-inline bool readSlot(const ocha::pack::MountedPack &pack, size_t index, Bytes &result,
+inline bool readMember(const ocha::pack::MountedPack &pack, size_t index, Bytes &result,
                      size_t limit = 32u << 20) {
     if (index >= pack.entries.size())
         return false;
@@ -129,8 +129,13 @@ inline bool readSlot(const ocha::pack::MountedPack &pack, size_t index, Bytes &r
         return false;
     if (compressed && !unpackSlot(raw, expanded, raw))
         return false;
-    Bytes decoded;
-    if (!readUnit(std::move(raw), decoded) || decoded.size() > limit)
+    result=std::move(raw);
+    return true;
+}
+inline bool readSlot(const ocha::pack::MountedPack &pack, size_t index, Bytes &result,
+                     size_t limit = 32u << 20) {
+    Bytes raw,decoded;
+    if (!readMember(pack,index,raw,limit) || !readUnit(std::move(raw), decoded) || decoded.size() > limit)
         return false;
     result = std::move(decoded);
     return true;

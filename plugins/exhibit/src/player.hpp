@@ -85,22 +85,17 @@ struct Machine {
         return false;
     }
     bool restore(const Rld &file, const string &, const Bookmark &saved) {
-        if (!saved.page || saved.page > file.count || saved.count)
+        if (!saved.valid(file.count, 0))
             return false;
         script = &file;
         position = file.first;
-        while (mark.page < saved.page)
-            if (!step())
-                return false;
-        return true;
+        return saved.replayLinear(*this);
     }
 };
 struct Runtime : Reader<Machine, Rld> {
     Runtime() : Reader("exhibit") {}
     int onParse(ocha_session env) {
-        stop();
-        entry = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(entry.c_str()) || !lower(entry).ends_with(".rld"))
+        if (!beginParse(env, entry) || !lower(entry).ends_with(".rld"))
             return ocha_index_only(env, "GYU 只包含图像，缺少 RLD 剧本");
         auto base = entry.substr(0, entry.rfind('/') + 1);
         auto list = ocha_list_files(env, ".rld");
@@ -109,7 +104,7 @@ struct Runtime : Reader<Machine, Rld> {
             if (string_view(item).starts_with(base) && entry != item)
                 return ocha_index_only(env, "暂不支持多文件 RLD 场景调度");
         }
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         if (!arc.load(path + "/" + entry))
             return ocha_index_only(env, "需要独立的明文 RLD v1 场景");
         Machine check;

@@ -76,11 +76,11 @@ inline string locate(ocha_session h, const string &ini) {
         return {};
     const string dir = ini.substr(0, ini.rfind('/') + 1);
     const string variants[] = {raw, decode(raw, false), decode(raw, true)};
-    string candidates[3];
+    string targets[3];
     for (unsigned i = 0; i < 3; ++i) {
         auto name = lower(variants[i]);
         if (name.ends_with(".ain") && name.find_first_of("/\\:\r\n\t") == string::npos)
-            candidates[i] = dir + name;
+            targets[i] = dir + name;
     }
     auto *list = openBinary((string(ocha_save_dir(h)) + "/index.tsv").c_str(), "rb");
     if (!list)
@@ -98,7 +98,7 @@ inline string locate(ocha_session h, const string &ini) {
             continue;
         const auto match = dir + lower(path.substr(dir.size()));
         for (unsigned i = 0; i < best; ++i) {
-            if (match == candidates[i]) {
+            if (match == targets[i]) {
                 found = path;
                 best = i;
                 break;

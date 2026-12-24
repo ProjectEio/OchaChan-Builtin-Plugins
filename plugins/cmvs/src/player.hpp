@@ -250,24 +250,19 @@ struct Machine {
         return false;
     }
     bool restore(const Program &p, const string &, const Bookmark &save) {
-        if (!save.page || save.page > 50000 || save.count)
+        if (!save.valid(50000, 0))
             return false;
         src = &p;
         pc = p.start;
-        while (mark.page < save.page)
-            if (!step())
-                return false;
-        return true;
+        return save.replayLinear(*this);
     }
 };
 struct Runtime : Reader<Machine, Program> {
     Runtime() : Reader("cmvs") {}
     int onParse(ocha_session env) {
-        stop();
-        entry = ocha_get(env, OCHA_FIELD_ENTRY);
-        path = ocha_data_dir(env);
-        if (!ocha_valid_path(entry.c_str()))
+        if (!beginParse(env, entry))
             return OCHA_API_ERROR;
+        const string path = ocha_data_dir(env);
         if (!lower(entry).ends_with(".ps3"))
             return ocha_index_only(env, "CMVS 目前只执行单独的明文 PS2A");
         auto dir = entry.substr(0, entry.rfind('/') + 1);
@@ -287,9 +282,7 @@ struct Runtime : Reader<Machine, Program> {
         }
         if (!test.ended || !test.mark.page || test.mark.page > 50000)
             return ocha_index_only(env, "PS2A 调用栈、文本窗口或结束状态无效");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "CMVS PS2A");
-        return OCHA_READY;
+        return ready(env, "CMVS PS2A");
     }
 };
 } // namespace cmvs

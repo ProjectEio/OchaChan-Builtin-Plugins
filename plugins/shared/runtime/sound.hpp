@@ -3,10 +3,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
-#ifdef __ANDROID__
-#include <aaudio/AAudio.h>
-#include <pthread.h>
-#endif
+#include "stereo.hpp"
 #define STB_VORBIS_HEADER_ONLY
 #include "stb_vorbis.c"
 #undef STB_VORBIS_HEADER_ONLY
@@ -36,7 +33,7 @@ struct Vorbis {
 };
 
 // Retain compressed music and decode a small block at a time. All decoding
-// and resampling runs on the blocking output thread, outside real-time callbacks.
+// and resampling runs on the dedicated output thread, outside real-time callbacks.
 struct Track {
     Vorbis &lib;
     Bytes data;
@@ -44,7 +41,12 @@ struct Track {
     u32 channels = 0, rate = 0, wav = 0, wavSize = 0, frames = 0;
     float pcm[4096]{};
     double cursor = 0;
+    // Absolute PCM frame at which looping Vorbis playback resumes.
+    u32 loopStart = 0;
     bool loop = false;
+    // Independent envelopes for simultaneous tracks sharing a mixer group.
+    float level = 1.f;
+    int group = -1;
     explicit Track(Vorbis &v) : lib(v) {}
     ~Track() {
         if (ogg)
@@ -86,11 +88,21 @@ struct Track {
         }
         return channels >= 1 && channels <= 2 && rate >= 8000 && rate <= 192000;
     }
+    bool skipFrames(u32 count) {
+        if (!ogg || !channels) return false;
+        while (count) {
+            int wanted = int(min(count, u32(size(pcm)) / channels));
+            int got = lib.samples(ogg, int(channels), pcm, wanted * int(channels));
+            if (got <= 0 || got > wanted) return false;
+            count -= u32(got);
+        }
+        return true;
+    }
     bool refill() {
         cursor -= frames;
         if (ogg) {
             int n = lib.samples(ogg, int(channels), pcm, 4096);
-            if (!n && loop && lib.rewind(ogg))
+            if (!n && loop && lib.rewind(ogg) && skipFrames(loopStart))
                 n = lib.samples(ogg, int(channels), pcm, 4096);
             if (n <= 0)
                 return false;
@@ -123,78 +135,56 @@ struct Track {
     }
 };
 
-struct Sound {
+template <size_t Slots, class Stream = Track> struct SoundMixer {
+    static_assert(Slots >= 3);
     Vorbis lib;
     mutex lock;
-    unique_ptr<Track> tracks[6];
+    unique_ptr<Stream> tracks[Slots];
     float volume[3] = {0.36f, 1.0f, 0.65f};
     string currentMusic;
     bool playing = false;
-    atomic<bool> quit{false};
-#ifdef __ANDROID__
-    AAudioStream *stream = nullptr;
-    pthread_t thread{};
-    bool running = false;
-    static void *pump(void *ctx) {
-        auto &self = *static_cast<Sound *>(ctx);
-        while (!self.quit.load()) {
-            float block[1920]{};
-            self.mix(block, 960);
-            int pos = 0;
-            while (pos < 960 && !self.quit.load()) {
-                auto n = AAudioStream_write(self.stream, block + pos * 2, 960 - pos, 100000000);
-                if (n < 0)
-                    return nullptr;
-                pos += n;
-            }
-        }
-        return nullptr;
+    runtime::StereoOutput<SoundMixer> device;
+    bool hasAudio() {
+        lock_guard<mutex> guard(lock);
+        return playing && any_of(begin(tracks), end(tracks), [](auto &t) { return bool(t); });
     }
-#endif
+    bool audible() {
+        lock_guard<mutex> guard(lock);
+        return playing && any_of(begin(volume), end(volume), [](float v) { return v > 0; });
+    }
+    void update(ocha_session env, bool attached) {
+        // Closing the device joins the audio thread, which takes lock in mix().
+        // Always release it before entering the platform audio callback.
+        if (!device.update(*this, attached && audible()))
+            ocha_notify(env, OCHA_NOTICE_MESSAGE, "无法打开或写入 Android 音频设备");
+    }
     void mix(float *out, int length) {
         lock_guard<mutex> guard(lock);
         if (!playing)
             return;
-        for (int i = 0; i < int(size(tracks)); ++i)
-            if (tracks[i] && !tracks[i]->mix(out, length, volume[min(i, 2)]))
-                tracks[i].reset();
+        for (int i = 0; i < int(size(tracks)); ++i) {
+            auto &track = tracks[i];
+            if (!track)
+                continue;
+            int group = track->group >= 0 && track->group < 3 ? track->group : min(i, 2);
+            if (!track->mix(out, length, volume[group] * track->level))
+                track.reset();
+        }
         for (int i = 0; i < 2 * length; ++i)
             out[i] = clamp(out[i], -1.f, 1.f);
     }
     void start(ocha_session h) {
         lib.load(h);
         playing = true;
-        quit = false;
-#ifdef __ANDROID__
-        AAudioStreamBuilder *builder = nullptr;
-        if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK)
-            return;
-        AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
-        AAudioStreamBuilder_setChannelCount(builder, 2);
-        AAudioStreamBuilder_setSampleRate(builder, 48000);
-        auto rc = AAudioStreamBuilder_openStream(builder, &stream);
-        AAudioStreamBuilder_delete(builder);
-        if (rc == AAUDIO_OK && AAudioStream_requestStart(stream) == AAUDIO_OK)
-            running = pthread_create(&thread, nullptr, pump, this) == 0;
-#endif
     }
     void pause(bool paused) {
+        if (paused)
+            device.close();
         lock_guard<mutex> guard(lock);
         playing = !paused;
     }
     void stop(ocha_session h) {
-        quit = true;
-#ifdef __ANDROID__
-        if (running) {
-            pthread_join(thread, nullptr);
-            running = false;
-        }
-        if (stream) {
-            AAudioStream_requestStop(stream);
-            AAudioStream_close(stream);
-            stream = nullptr;
-        }
-#endif
+        device.close();
         for (auto &t : tracks)
             t.reset();
         currentMusic.clear();
@@ -207,9 +197,9 @@ struct Sound {
         if (bus < 0 || bus >= int(size(tracks))) return;
         if (bus == 0 && currentMusic == name)
             return;
-        unique_ptr<Track> track;
+        unique_ptr<Stream> track;
         if (!name.empty()) {
-            track = make_unique<Track>(lib);
+            track = make_unique<Stream>(lib);
             if (!track->open(arc, name, bus == 0 || repeat))
                 track.reset();
         }
@@ -219,4 +209,5 @@ struct Sound {
         tracks[bus].swap(track);
     }
 };
+using Sound = SoundMixer<6>;
 } // namespace ocha::playback

@@ -10,6 +10,27 @@ struct Package : Resources {
     map<string, string> movies;
     string error;
 
+    // Background sizes belong to the MPK members. Wide pans and tall
+    // scrolls must not be squeezed into one screen. Cache the PNG IHDR on
+    // first use, including during the deterministic bookmark replay.
+    mutable map<u32,pair<int,int>> dimensions;
+    pair<int,int> plateSize(u32 id) const {
+        if (auto it=dimensions.find(id); it!=dimensions.end()) return it->second;
+        auto *f=find("bg/"+to_string(id));
+        u8 header[24]{};
+        int w=1920, h=1080;
+        if (f && f->size>=sizeof header &&
+            runtime::readFileAt(f->path.c_str(),f->offset,header,sizeof header)==sizeof header &&
+            !memcmp(header,"\x89PNG\r\n\x1a\n",8) && !memcmp(header+12,"IHDR",4)) {
+            auto read32=[](const u8 *p) {return u32(p[0])<<24|u32(p[1])<<16|u32(p[2])<<8|p[3];};
+            u32 x=read32(header+16),y=read32(header+20);
+            if (x && y && x<=4096 && y<=4096 && u64(x)*y<=12*1024*1024) {
+                w=int(x); h=int(y);
+            }
+        }
+        return dimensions.emplace(id,pair{w,h}).first->second;
+    }
+
     // MPK v2 stores three 64-bit fields. Entry uses 32-bit ranges, so reject
     // unrepresentable records instead of narrowing a high offset into the TOC.
     bool mount(const string &path, const string &kind) {
@@ -24,8 +45,8 @@ struct Package : Resources {
         Bytes table(count * 256);
         if (runtime::readFileAt(path.c_str(), 64, table.data(), table.size()) != int(table.size()))
             return false;
-        // The optional help pages have no effect on story replay.
-        if (kind != "manual")
+        // Optional visual assets do not change the script bookmarks.
+        if (kind != "manual" && kind != "mask")
             fingerprint = (fingerprint ^ runtime::fnv1a(table.data(), table.size())) * 16777619u;
         for (u32 i = 0; i < count; ++i) {
             const auto p = table.data() + i * 256;
@@ -42,6 +63,9 @@ struct Package : Resources {
                     return false;
             } else if (kind == "manual") {
                 if (id > 1 || name != "page" + to_string(id + 1) + ".png")
+                    return false;
+            } else if (kind == "mask") {
+                if (!name.ends_with(".png"))
                     return false;
             } else if (kind == "system") {
                 if (name != "font.png" && name != "wavtable.dat" && !name.ends_with(".dds"))
@@ -95,10 +119,10 @@ struct Package : Resources {
             if (!movies.contains(name) || dir.ends_with("1280x720/"))
                 movies[name] = string(ocha_data_dir(h)) + "/" + file;
         }
-        for (string id : {"script", "system", "bg", "chara", "voice", "bgm", "se", "manual"}) {
+        for (string id : {"script", "system", "bg", "chara", "voice", "bgm", "se", "manual", "mask"}) {
             auto item = packs.find(id + ".mpk");
             if (item == packs.end()) {
-                if (id == "voice" || id == "bgm" || id == "se" || id == "manual")
+                if (id == "voice" || id == "bgm" || id == "se" || id == "manual" || id == "mask")
                     continue;
                 error = "缺少同目录的 " + id + ".mpk";
                 return false;

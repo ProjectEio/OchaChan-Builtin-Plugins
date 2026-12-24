@@ -81,7 +81,7 @@ def prepare(rows, decls, compiler):
     return header
 
 
-def abi_candidates(prior):
+def abi_retries(prior):
     missing = set((prior / 'expanded/missing-symbols.txt').read_text().splitlines())
     selected = {}
     for i in range(1, 5):
@@ -139,7 +139,7 @@ def compile_pass(llvm, ida, workers, n=1):
         (ROOT / folder).mkdir(exist_ok=True)
     old, decls = gaps.tables()
     if n == 5:
-        retried = abi_candidates(plan)
+        retried = abi_retries(plan)
         old = {a: r['c'] for a, r in retried.items()}
     elif wave:
         old = {int(k): v for k, v in json.loads((ROOT / 'wave-input.json').read_text()).items()}

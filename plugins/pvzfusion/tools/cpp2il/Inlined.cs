@@ -996,9 +996,9 @@ static class Inlined
             m.DeclaringType is { IsValueType: false, BaseType: { } parent } && parent != m.DeclaringType &&
             Code(m) is [{ OpCode: OpCode.CallVoid, Operands: [MethodAnalysisContext
                 { Name: ".ctor", Parameters.Count: 0 } original, LocalVariable { IsThis: true }] } forward] &&
-            original.DeclaringType != parent && parent.Methods.SingleOrDefault(candidate =>
-                candidate.Name == ".ctor" && !candidate.IsStatic && candidate.Parameters.Count == 0 &&
-                candidate.DeclaringType == parent && candidate.UnderlyingPointer == m.UnderlyingPointer) is { } direct)
+            original.DeclaringType != parent && parent.Methods.SingleOrDefault(item =>
+                item.Name == ".ctor" && !item.IsStatic && item.Parameters.Count == 0 &&
+                item.DeclaringType == parent && item.UnderlyingPointer == m.UnderlyingPointer) is { } direct)
         {
             forward.SetOperand(0, direct);
             changes.Add($"restored folded base constructor {direct.FullName}");

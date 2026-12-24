@@ -368,24 +368,20 @@ struct Machine {
         return false;
     }
     bool restore(const Project &arc, const string &entry, const Bookmark &saved) {
-        if (saved.count || !saved.page || saved.page > 50000 || !arc.units.count(entry))
+        if (!saved.valid(50000, 0) || !arc.units.count(entry))
             return false;
         project = &arc;
         stack.push_back({&arc.units.at(entry), 0});
-        while (mark.page < saved.page)
-            if (!step())
-                return false;
-        return true;
+        return saved.replayLinear(*this);
     }
 };
 struct Runtime : Reader<Machine, Project> {
     Runtime() : Reader("entis_gls") {}
     int onParse(ocha_session env) {
-        stop();
-        string name = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(name.c_str()))
+        string name;
+        if (!beginParse(env, name))
             return OCHA_API_ERROR;
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         if (lower(name).ends_with(".srcxml")) {
             auto root = name.substr(0, name.rfind('/') + 1);
             for (auto ext : {".srcxml", ".bmp", ".png", ".jpg", ".ogg", ".wav"}) {
@@ -419,9 +415,7 @@ struct Runtime : Reader<Machine, Project> {
         }
         if (!check.ended)
             return ocha_index_only(env, "xscript 调用或执行量超限");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "Entis GLS xscript");
-        return OCHA_READY;
+        return ready(env, "Entis GLS xscript");
     }
 };
 } // namespace entis_gls

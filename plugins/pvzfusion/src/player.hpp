@@ -1,6 +1,7 @@
 #pragma once
 #include "formats.hpp"
 #include "runtime/io.hpp"
+#include <string>
 
 namespace ocha::pvzfusion {
 struct Player {
@@ -42,7 +43,20 @@ struct Player {
             return ocha_index_only(env, "融合版的 Unity 构建版本不匹配");
         ocha_set(env, OCHA_FIELD_VERSION, "4.2");
         ocha_set(env, OCHA_FIELD_FORMAT, "Unity 2022.3.62f1c1 · IL2CPP v31");
-        return ocha_index_only(env, "已识别融合版 4.2。FEX 兼容层尚未实现 IL2CPP 初始化和 Windows 依赖，暂时无法启动");
+        if (!ocha_lib_path(env,"libmain.so") || !ocha_lib_path(env,"libunity.so") ||
+            !ocha_lib_path(env,"libil2cpp.so"))
+            return ocha_index_only(env, "请安装含融合版 4.2 Unity 运行库的 OchaChan 安卓宿主");
+        char delta[4096], header[8]{};
+        if (!runtime::joinPath(delta, sizeof(delta), ocha_plugin_dir(env), "assets/fusion42.dat") ||
+            runtime::readFileAt(delta, 0, header, sizeof(header)) != sizeof(header) ||
+            std::memcmp(header, "OCHA4F01", sizeof(header)))
+            return ocha_index_only(env, "请安装含本地 4.2 着色器转换数据的 pvzfusion.zip");
+        std::string target(entry);
+        return ocha_set_entry(env, target.c_str(), "Unity Android + FEX x64",
+                              "Unity 2022.3.62f1c1 · IL2CPP v31", target.c_str());
+    }
+    int onStart(ocha_session env, ocha_event) {
+        return ocha_open_player(env, ocha_get(env, OCHA_FIELD_ENTRY));
     }
 };
 } // namespace ocha::pvzfusion

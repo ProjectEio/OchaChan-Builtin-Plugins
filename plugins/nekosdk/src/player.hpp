@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/reader.hpp"
+#include "package.hpp"
 #include <charconv>
 
 namespace nekosdk {
@@ -210,28 +211,61 @@ struct Machine {
         return false;
     }
     bool restore(const Script &book, const string &, const Bookmark &saved) {
-        if (!saved.page || saved.count || saved.page > book.nodes.size())
+        if (!saved.valid(book.nodes.size(), 0))
             return false;
         script = &book;
         next = book.first;
-        while (mark.page < saved.page)
-            if (!step())
-                return false;
-        return true;
+        return saved.replayLinear(*this);
     }
 };
 struct Runtime : Reader<Machine, Script> {
     Runtime() : Reader("nekosdk") {}
-    static int archive(ocha_session env);
     int onParse(ocha_session env) {
         stop();
         entry = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!lower(entry).ends_with(".txt"))
-            return archive(env);
-        if (!ocha_valid_path(entry.c_str()))
-            return OCHA_API_ERROR;
-        path = ocha_data_dir(env);
-        auto root = entry.substr(0, entry.rfind('/') + 1);
+        const string path = ocha_data_dir(env);
+        Bytes packedData;
+        if (!lower(entry).ends_with(".txt")) {
+            if (!lower(entry).ends_with(".pak") || !ocha_valid_path(entry.c_str()))
+                return OCHA_API_ERROR;
+            ocha::pack::MountedPack pack;
+            const string archivePath = path + "/" + entry;
+            if (!ocha::pack::mountArchive<ocha::pack::mountNekoSdk>(archivePath.c_str(), pack))
+                return ocha_index_only(env, "NEKOPACK4 目录、偏移或记录校验无效");
+            Entry script;
+            string scriptName;
+            size_t total = 0;
+            for (const auto &member : pack.entries) {
+                if (!ocha_valid_path(member.name.c_str()) || member.size > (32u << 20) ||
+                    (total += member.size) > (512u << 20))
+                    return ocha_index_only(env, "NEKOPACK4 成员路径或长度无效");
+                Entry item{archivePath, u32(member.offset), u32(member.size)};
+                auto key = resourceName(member.name);
+                if (!arc.files.emplace(key, item).second)
+                    return ocha_index_only(env, "NEKOPACK4 资源重名");
+                if (!script.size) {
+                    array<u8, 19> head{};
+                    if (ocha::runtime::readFileAt(archivePath.c_str(), member.offset, head.data(), head.size()) ==
+                            int(head.size()) &&
+                        !memcmp(head.data(), "NEKOSDK_ADVSCRIPT2", head.size())) {
+                        script = item;
+                        scriptName = key;
+                    }
+                }
+            }
+            if (!script.size)
+                return ocha_index_only(env, "NEKOPACK4 缺少 ADVSCRIPT2 场景");
+            packedData.resize(script.size);
+            if (ocha::runtime::readFileAt(script.path.c_str(), script.offset, packedData.data(), script.size) !=
+                int(script.size))
+                return ocha_index_only(env, "NEKOPACK4 场景成员读取失败");
+            entry = scriptName;
+            arc.files.erase(scriptName);
+            arc.files.emplace(scriptName, script);
+        } else {
+            if (!ocha_valid_path(entry.c_str()))
+                return OCHA_API_ERROR;
+            auto root = entry.substr(0, entry.rfind('/') + 1);
         if (lower(root).ends_with("scr/"))
             root.resize(root.size() - 4);
         for (auto suffix : {".txt", ".bmp", ".wav"}) {
@@ -255,9 +289,14 @@ struct Runtime : Reader<Machine, Script> {
                     return ocha_index_only(env, "NekoSDK 资源重名");
             }
         }
+        }
         auto full = path + "/" + entry;
-        auto n = fileSize(full);
-        if (!n || n > 32u << 20 || !arc.compile(Entry{full, 0, u32(n)}.read()))
+        const auto *packedScript = arc.find(entry);
+        auto n = !packedData.empty() ? packedData.size() :
+                 (packedScript ? packedScript->size : fileSize(full));
+        Bytes scriptData = !packedData.empty() ? std::move(packedData) :
+                           (packedScript ? packedScript->read() : Entry{full, 0, u32(n)}.read());
+        if (!n || n > 32u << 20 || scriptData.empty() || !arc.compile(scriptData))
             return ocha_index_only(env,
                                    arc.error.empty() ? "ADVSCRIPT2 头部无效" : arc.error.c_str());
         Machine check;
@@ -267,9 +306,10 @@ struct Runtime : Reader<Machine, Script> {
         }
         if (!check.ended)
             return ocha_index_only(env, "ADVSCRIPT2 场景不完整");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "NekoSDK ADVSCRIPT2");
-        return OCHA_READY;
+        return ready(env, "NekoSDK ADVSCRIPT2");
     }
 };
 } // namespace nekosdk
+
+
+

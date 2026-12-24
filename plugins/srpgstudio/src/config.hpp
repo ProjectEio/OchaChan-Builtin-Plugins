@@ -119,15 +119,15 @@ struct Config {
                 present = false;
                 return;
             }
-            Config candidate{};
-            if (!candidate.section({p, end}, version))
+            Config parsed{};
+            if (!parsed.section({p, end}, version))
                 continue;
             if (present) {
                 present = false;
                 return;
             }
-            candidate.sectionOffset = size_t(p - reinterpret_cast<const u8 *>(bytes.data()));
-            *this = std::move(candidate);
+            parsed.sectionOffset = size_t(p - reinterpret_cast<const u8 *>(bytes.data()));
+            *this = std::move(parsed);
             present = true;
         }
     }

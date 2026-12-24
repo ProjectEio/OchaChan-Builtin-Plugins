@@ -13,11 +13,9 @@ inline bool mountGigaGxp(FILE *f, u64 fileSize, MountedPack &out) {
     if (!count || count > 200000 || idxSize < u64(count) * 0x20 || 0x30ull + idxSize > fileSize ||
         dataOff > fileSize || dataOff < 0x30ull + idxSize)
         return false;
+    if (le(h + 4) != 100 || le(h + 8) != 0x10203040 || le(h + 20))
+        return false;
     out.format = "GXP";
-    if (le(h + 4) != 100 || le(h + 8) != 0x10203040 || le(h + 20)) {
-        out.entries.push_back({"__gxp_index__", 0x30, idxSize});
-        return true;
-    }
     if (idxSize > 32u << 20 || le64(h + 32) != fileSize - dataOff)
         return false;
     vector<u8> data(idxSize);
@@ -40,9 +38,31 @@ inline bool mountGigaGxp(FILE *f, u64 fileSize, MountedPack &out) {
                 break;
             if (!ch)
                 return false;
-            name += ch == '\\' ? '/' : ch < 128 ? char(ch) : '?';
+            if (ch >= 0xd800 && ch <= 0xdbff) {
+                if (++j >= length)
+                    return false;
+                auto next = le16(e + 32 + 2 * j);
+                if (next < 0xdc00 || next > 0xdfff)
+                    return false;
+                ch = 0x10000 + ((ch - 0xd800) << 10) + (next - 0xdc00);
+            } else if (ch >= 0xdc00 && ch <= 0xdfff)
+                return false;
+            if (ch < 128) {
+                name += ch == '\\' ? '/' : char(ch);
+                continue;
+            }
+            if (ch >= 0x10000) {
+                name += char(0xf0 | (ch >> 18));
+                name += char(0x80 | ((ch >> 12) & 63));
+            } else if (ch >= 0x800)
+                name += char(0xe0 | (ch >> 12));
+            else
+                name += char(0xc0 | (ch >> 6));
+            if (ch >= 0x800)
+                name += char(0x80 | ((ch >> 6) & 63));
+            name += char(0x80 | (ch & 63));
         }
-        if (name.empty())
+        if (name.empty() || name.size() > 1024)
             return false;
         out.entries.push_back({std::move(name), dataOff + rel, sz});
         p += n;

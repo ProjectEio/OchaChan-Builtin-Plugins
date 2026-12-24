@@ -391,7 +391,7 @@ struct Machine {
         return false;
     }
     bool restore(const Hcb &file, const string &, const Bookmark &saved) {
-        if (!saved.page || saved.count || saved.page > 50000)
+        if (!saved.valid(50000, 0))
             return false;
         hcb = &file;
         pc = file.start;
@@ -399,20 +399,15 @@ struct Machine {
         height = file.height;
         globals.resize(file.globals);
         frames.push_back({});
-        while (mark.page < saved.page)
-            if (!step())
-                return false;
-        return true;
+        return saved.replayLinear(*this);
     }
 };
 struct Runtime : Reader<Machine, Hcb> {
     Runtime() : Reader("fvp") {}
     int onParse(ocha_session env) {
-        stop();
-        entry = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(entry.c_str()) || !lower(entry).ends_with(".hcb"))
+        if (!beginParse(env, entry) || !lower(entry).ends_with(".hcb"))
             return ocha_index_only(env, "缺少独立的 FVP HCB 入口");
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         auto full = path + "/" + entry;
         auto n = fileSize(full);
         if (n > (16u << 20))

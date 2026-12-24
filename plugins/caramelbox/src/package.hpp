@@ -1,44 +1,49 @@
 #pragma once
 #include "archive_index.hpp"
-
-namespace ocha::pack {
-// Per morkt/GARbro ArcFormats/CaramelBox/ArcARC4.cs (ARC4 header validator).
-inline bool mountCaramelArc4Header(FILE *f, u64 fileSize, MountedPack &out) {
-    u8 h[0x30];
-    if (fileSize < 0x30 || !readExactAt(f, 0, h, sizeof(h)) || memcmp(h, "ARC4", 4))
-        return false;
-    if (le(h + 4) != 0x010000u)
-        return false;
-    u32 idxLen = le(h + 8);
-    u32 align = le(h + 0x0c);
-    u32 count = le(h + 0x10);
-    u64 idxOff = le(h + 0x14);
-    if (idxOff < sizeof(h) || !align || !count || count > 200000 || !idxLen ||
-        idxOff + idxLen > fileSize)
-        return false;
-    u32 namesOff = le(h + 0x1c);
-    u32 segOff = le(h + 0x24);
-    if (namesOff <= idxOff || segOff <= idxOff)
-        return false;
-    out.format = "Caramel BOX ARC4";
-    out.entries.push_back({"__index__", idxOff, idxLen});
-    return true;
-}
-inline bool mountCaramelHeader(FILE *f, u64 fileSize, MountedPack &out) {
-    u8 h[0x20];
-    if (fileSize < sizeof(h) || !readExactAt(f, 0, h, sizeof(h)))
-        return false;
-    if (!memcmp(h, "ARC4", 4))
-        return mountCaramelArc4Header(f, fileSize, out);
-    if (memcmp(h, "arc3", 4))
-        return false;
-    u32 cluster = be32(h + 8);
-    u64 offset = u64(cluster) * be32(h + 0x18);
-    u32 size = be32(h + 0x1c);
-    if (!cluster || !size || offset < sizeof(h) || offset > fileSize || size > fileSize - offset)
-        return false;
-    out.format = "Caramel BOX arc3";
-    out.entries.push_back({"__index__", offset, size});
-    return true;
-}
-} // namespace ocha::pack
+namespace caramel {
+// ARC4 uses a little-endian byte position for the index. The older
+// arc3 format stores a big-endian cluster index instead.
+struct Header {
+    bool arc4 = false;
+    uint32_t version = 0, stride = 0, base = 0, indexBlock = 0, size = 0;
+    uint32_t count = 0, recordBytes = 0, names = 0, nameBytes = 0, segments = 0, segmentBytes = 0;
+    uint64_t offset = 0;
+    bool read(FILE *f, uint64_t extent) {
+        using namespace ocha::pack;
+        u8 h[48]{};
+        if (extent < 32 || !readExactAt(f, 0, h, 32))
+            return false;
+        arc4 = !memcmp(h, "ARC4", 4);
+        if (arc4) {
+            if (extent < 48 || !readExactAt(f, 32, h + 32, 16))
+                return false;
+            version = le(h + 4);
+            size = le(h + 8);
+            stride = le(h + 12);
+            count = le(h + 16);
+            offset = le(h + 20);
+            recordBytes = le(h + 24);
+            names = le(h + 28);
+            nameBytes = le(h + 32);
+            segments = le(h + 36);
+            segmentBytes = le(h + 40);
+            base = le(h + 44);
+            if (version != 0x10000 || !count || count > 200000 || offset < 48 || names <= offset ||
+                segments <= offset)
+                return false;
+        } else {
+            if (memcmp(h, "arc3", 4))
+                return false;
+            version = be32(h + 4);
+            stride = be32(h + 8);
+            base = be32(h + 12);
+            indexBlock = be32(h + 24);
+            offset = u64(stride) * indexBlock;
+            size = be32(h + 28);
+            if (offset < 32)
+                return false;
+        }
+        return stride && size && size <= (32u << 20) && offset <= extent && size <= extent - offset;
+    }
+};
+} // namespace caramel

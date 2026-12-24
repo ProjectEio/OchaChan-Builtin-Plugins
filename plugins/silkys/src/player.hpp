@@ -211,13 +211,10 @@ struct Machine {
         return false;
     }
     bool restore(const Mes &file, const string &, const Bookmark &saved) {
-        if (!saved.page || saved.page > 50000 || saved.count)
+        if (!saved.valid(50000, 0))
             return false;
         mes = &file;
-        while (mark.page < saved.page)
-            if (!step())
-                return false;
-        return true;
+        return saved.replayLinear(*this);
     }
 };
 
@@ -231,7 +228,7 @@ struct Runtime : Reader<Machine, Mes> {
             return archive(env);
         if (!ocha_valid_path(entry.c_str()))
             return OCHA_DECLINED;
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         auto full = path + "/" + entry;
         auto n = fileSize(full);
         if (!n || n > (16u << 20))
@@ -255,9 +252,7 @@ struct Runtime : Reader<Machine, Mes> {
             auto error = "Silky's MES 无法完整执行，偏移 " + to_string(check.pc);
             return ocha_index_only(env, error.c_str());
         }
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "Silky's Plus MES");
-        return OCHA_READY;
+        return ready(env, "Silky's Plus MES");
     }
 };
 } // namespace silkys

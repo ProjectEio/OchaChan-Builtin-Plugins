@@ -91,7 +91,7 @@ struct Player {
         return true;
     }
     bool restore(const Script &s, const string &, const Bookmark &save) {
-        if (!save.page || save.page > s.lines.size() || save.count)
+        if (!save.valid(s.lines.size(), 0))
             return false;
         source = &s;
         mark.page = save.page - 1;

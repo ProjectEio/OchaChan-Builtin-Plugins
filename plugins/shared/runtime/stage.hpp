@@ -52,14 +52,15 @@ struct Stage : Screen {
         if (t.id)
             drawQuad(t.id, x, y, w, h, 0xffffffff, false);
     }
-    void actor(const Resources &arc, const auto &p, const string &spec, bool portrait) {
+    bool actor(const Resources &arc, const auto &p, const string &spec, bool portrait,
+               float offsetX = 0, float offsetY = 0) {
         if (spec.empty())
-            return;
+            return true;
         auto at = spec.find('@');
         string body = spec.substr(0, at);
         auto base = texture(arc, body);
         if (!base.id)
-            return;
+            return false;
         float scale = 1280.f / p.width;
         float x = 640.f - base.w * scale / 2, y = 0;
         if (portrait) {
@@ -74,7 +75,8 @@ struct Stage : Screen {
                 }
 #ifdef __ANDROID__
             glEnable(GL_SCISSOR_TEST);
-            glScissor(42 * surfaceW / 1280, 60 * surfaceH / 720, 164 * surfaceW / 1280,
+            glScissor(int((42 + offsetX) * surfaceW / 1280),
+                      int((60 - offsetY) * surfaceH / 720), 164 * surfaceW / 1280,
                       160 * surfaceH / 720);
 #endif
         } else {
@@ -85,6 +87,8 @@ struct Stage : Screen {
                     break;
                 }
         }
+        x += offsetX;
+        y += offsetY;
         float w = base.w * scale, h = base.h * scale;
         drawQuad(base.id, x, y, w, h, 0xffffffff, false);
         if (at != string::npos) {
@@ -107,6 +111,7 @@ struct Stage : Screen {
         if (portrait)
             glDisable(GL_SCISSOR_TEST);
 #endif
+        return true;
     }
     static Sprite tween(const Sprite &from, const Sprite &to, float t) {
         Sprite out = to;
@@ -192,20 +197,17 @@ struct Stage : Screen {
             x -= w * (sp.anchorX < 0 ? (sp.centered ? .5f : 0) : sp.anchorX);
             y -= h * (sp.anchorY < 0 ? (sp.centered ? 1.f : 0) : sp.anchorY);
             u32 alpha = u32(clamp(sp.alpha, 0.f, 1.f) * 255.f);
-            drawQuad(tex.id, x + dx, y + dy, w, h, (alpha << 24) | 0xffffff, sp.flip,
+            drawQuad(tex.id, x + dx, y + dy, w, h, (alpha << 24) | (sp.tint & 0xffffff), sp.flip,
                      sp.rotation * .01745329252f, sp.flipY, sp.brightness, sp.contrast,
                      sp.saturation, sp.frame(elapsed), sp.cells);
         }
     }
 
-    void scene(const Resources &arc, const auto &p, const Scene &before, float progress,
-               u64 elapsed = 0, [[maybe_unused]] u64 previousTime = 0) {
-        float ms = progress * p.scene.duration();
-        float opacity = p.scene.fadeMs ? 1 - min(1.f, ms / p.scene.fadeMs) : 0;
 #if defined(__ANDROID__) || defined(OCHA_TEST_PBUFFER)
+    bool captureScene(const Resources &arc, const auto &p, const Scene &before, u64 previousTime) {
         // Snapshot the entire outgoing composition once. Keep the old actors,
         // overlays and alpha masks together without a GPU-to-CPU readback.
-        if (opacity > 0 && !captured && u64(surfaceW) * surfaceH <= (8u << 20)) {
+        if (!captured && u64(surfaceW) * surfaceH <= (8u << 20)) {
             compose(arc, p, before, before, before.duration(), previousTime);
             if (!snapshot)
                 glGenTextures(1, &snapshot);
@@ -215,6 +217,16 @@ struct Stage : Screen {
             glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, surfaceW, surfaceH, 0);
             captured = snapshot && glGetError() == GL_NO_ERROR;
         }
+        return captured;
+    }
+#endif
+    void scene(const Resources &arc, const auto &p, const Scene &before, float progress,
+               u64 elapsed = 0, [[maybe_unused]] u64 previousTime = 0) {
+        float ms = progress * p.scene.duration();
+        float opacity = p.scene.fadeMs ? 1 - min(1.f, ms / p.scene.fadeMs) : 0;
+#if defined(__ANDROID__) || defined(OCHA_TEST_PBUFFER)
+        if (opacity > 0)
+            captureScene(arc, p, before, previousTime);
 #endif
         compose(arc, p, p.scene, before, ms, elapsed);
         if (opacity > 0 && captured)

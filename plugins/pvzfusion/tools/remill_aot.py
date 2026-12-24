@@ -436,7 +436,7 @@ def build_smoke_or_all(llvm, jobs, smoke):
         print('rva\tmethod\tresult\tinstructions', file=f)
         for a, (result, n) in results.items():
             print(hex(a), labels.get(a, ''), result, n, sep='\t', file=f)
-    print('Candidates', len(accepted), 'of', len(results), counts.most_common(6), flush=True)
+    print('Accepted', len(accepted), 'of', len(results), counts.most_common(6), flush=True)
     if SMOKE - set(accepted):
         raise ValueError({hex(a): results.get(a) for a in SMOKE - set(accepted)})
     units = []

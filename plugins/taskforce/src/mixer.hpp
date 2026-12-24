@@ -104,44 +104,17 @@ struct Mixer {
     mutex lock;
     array<unique_ptr<Stream>, 9> tracks;
     array<u32, 9> sequence{};
-    atomic<bool> closed{false}, paused{false};
+    atomic<bool> paused{false};
     atomic<float> speech{0};
     array<float, 3> volume{.45f, 1.f, .68f};
-#ifdef __ANDROID__
-    AAudioStream *device = nullptr;
-    pthread_t thread{};
-    bool running = false;
-    static void *pump(void *arg) {
-        Mixer &out = *static_cast<Mixer *>(arg);
-        while (!out.closed.load()) {
-            float block[1920]{};
-            out.mix(block, 960);
-            for (int pos = 0; pos < 960 && !out.closed.load();) {
-                int n = AAudioStream_write(out.device, block + 2 * pos, 960 - pos, 100000000);
-                if (n < 0)
-                    return nullptr;
-                pos += n;
-            }
-        }
-        return nullptr;
+    ocha::runtime::StereoOutput<Mixer> device;
+    bool hasAudio() {
+        lock_guard<mutex> guard(lock);
+        return !paused && any_of(tracks.begin(), tracks.end(), [](auto &t) { return bool(t); });
     }
-#endif
     void start(ocha_session env) {
         lib.load(env);
-        closed = false;
         paused = false;
-#ifdef __ANDROID__
-        AAudioStreamBuilder *builder = nullptr;
-        if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK)
-            return;
-        AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
-        AAudioStreamBuilder_setSampleRate(builder, 48000);
-        AAudioStreamBuilder_setChannelCount(builder, 2);
-        auto status = AAudioStreamBuilder_openStream(builder, &device);
-        AAudioStreamBuilder_delete(builder);
-        if (status == AAUDIO_OK && AAudioStream_requestStart(device) == AAUDIO_OK)
-            running = pthread_create(&thread, nullptr, pump, this) == 0;
-#endif
     }
     void mix(float *samples, unsigned frames) {
         if (paused)
@@ -191,18 +164,7 @@ struct Mixer {
         return true;
     }
     void stop(ocha_session env) {
-        closed = true;
-#ifdef __ANDROID__
-        if (running) {
-            pthread_join(thread, nullptr);
-            running = false;
-        }
-        if (device) {
-            AAudioStream_requestStop(device);
-            AAudioStream_close(device);
-            device = nullptr;
-        }
-#endif
+        device.close();
         for (auto &track : tracks)
             track.reset();
         sequence = {};

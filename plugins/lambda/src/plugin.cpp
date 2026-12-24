@@ -1,5 +1,5 @@
-#include "archive_module.hpp"
-#include "package.hpp"
+#include "formats.hpp"
+#include "runtime.hpp"
 
 constexpr ModuleSpec spec{
     "lambda",
@@ -8,5 +8,5 @@ constexpr ModuleSpec spec{
         ocha_create_detector(".dat", ocha_signature("CLS_FILELINK"), ocha_preview()),
     }};
 
-using ocha::pack::mountLambdaCls;
-OCHA_MODULE("lambda", OCHA_ENGINE, ocha_register_package<mountLambdaCls>)
+using Runtime = lambda_cls::Runtime;
+OCHA_MODULE("lambda", OCHA_ENGINE, ocha_register_player<Runtime>)

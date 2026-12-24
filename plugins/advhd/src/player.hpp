@@ -316,32 +316,20 @@ struct Machine {
         }
     }
     bool restore(const Book &arc, const string &name, const Bookmark &saved) {
-        if (!saved.page || saved.page > 50000 || saved.count > saved.answers.size() ||
-            !arc.code.count({name, 0}))
+        if (!saved.valid(50000) || !arc.code.count({name, 0}))
             return false;
         book = &arc;
         current = &book->code.at({name, 0});
-        while (mark.page < saved.page) {
-            int pick = -1;
-            if (!choices.empty()) {
-                if (mark.count == saved.count)
-                    return false;
-                pick = saved.answers[mark.count];
-            }
-            if (!step(pick))
-                return false;
-        }
-        return mark.count == saved.count;
+        return saved.replayChoices(*this);
     }
 };
 struct Runtime : Reader<Machine, Book> {
     Runtime() : Reader("advhd") {}
     int onParse(ocha_session env) {
-        stop();
-        string archive = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(archive.c_str()))
+        string archive;
+        if (!beginParse(env, archive))
             return OCHA_API_ERROR;
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         if (!arc.openArchives(env, path, archive))
             return ocha_index_only(env, arc.error.c_str());
         if (!arc.decode(entry))
@@ -350,9 +338,7 @@ struct Runtime : Reader<Machine, Book> {
         Machine check;
         if (!check.restore(arc, entry, Bookmark{1}))
             return ocha_index_only(env, "WS2 未到达交互画面");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "AdvHD WS2");
-        return OCHA_READY;
+        return ready(env, "AdvHD WS2");
     }
 };
 } // namespace advhd

@@ -382,24 +382,19 @@ struct Interpreter {
         return false;
     }
     bool restore(const Program &p, const string &, const Bookmark &save) {
-        if (!save.page || save.page > 150000 || save.count)
+        if (!save.valid(150000, 0))
             return false;
         program = &p;
-        while (mark.page < save.page)
-            if (!step())
-                return false;
-        return true;
+        return save.replayLinear(*this);
     }
 };
 
 struct Runtime : Reader<Interpreter, Program> {
     Runtime() : Reader("emon") {}
     int onParse(ocha_session env) {
-        stop();
-        entry = ocha_get(env, OCHA_FIELD_ENTRY);
-        path = ocha_data_dir(env);
-        if (!ocha_valid_path(entry.c_str()))
+        if (!beginParse(env, entry))
             return OCHA_API_ERROR;
+        const string path = ocha_data_dir(env);
         auto base = entry.substr(0, entry.rfind('/') + 1);
         string main;
         auto add = [&](string name, Entry item) {
@@ -438,9 +433,7 @@ struct Runtime : Reader<Interpreter, Program> {
         }
         if (!test.ended || !test.mark.page)
             return ocha_index_only(env, "Emon 剧本未形成完整分页流程，或有循环及变量错误");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "Emon Script");
-        return OCHA_READY;
+        return ready(env, "Emon Script");
     }
 };
 } // namespace emon

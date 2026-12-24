@@ -1,5 +1,5 @@
-#include "archive_module.hpp"
-#include "package.hpp"
+#include "formats.hpp"
+#include "runtime.hpp"
 
 constexpr ModuleSpec spec{"den",
                           "DenSDK",
@@ -8,5 +8,5 @@ constexpr ModuleSpec spec{"den",
                               ocha_create_detector(".dat", ocha_signature("DAF2"), ocha_preview()),
                           }};
 
-using ocha::pack::mountDen;
-OCHA_MODULE("den", OCHA_ENGINE, ocha_register_package<mountDen>)
+using Runtime = den::Runtime;
+OCHA_MODULE("den", OCHA_ENGINE, ocha_register_player<Runtime>)

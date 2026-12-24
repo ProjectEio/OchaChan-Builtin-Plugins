@@ -304,12 +304,9 @@ struct Machine {
     }
     bool restore(const Resources &arc, const string &name, const Bookmark &saved) {
         files = &arc;
-        if (!saved.page || saved.count || saved.page > 50000 || !enter(name, false))
+        if (!saved.valid(50000, 0) || !enter(name, false))
             return false;
-        while (mark.page < saved.page)
-            if (!step())
-                return false;
-        return true;
+        return saved.replayLinear(*this);
     }
 };
 
@@ -347,11 +344,10 @@ inline string startup(const string &ini) {
 struct Runtime : Reader<Machine> {
     Runtime() : Reader("ai6win") {}
     int onParse(ocha_session env) {
-        stop();
-        string config = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(config.c_str()) || !lower(config).ends_with(".ini"))
+        string config;
+        if (!beginParse(env, config) || !lower(config).ends_with(".ini"))
             return ocha_index_only(env, "AI6WIN ARC 尚不能运行，需要独立 MES 和 AI6WIN.INI");
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         string root = config.substr(0, config.rfind('/') + 1);
         for (auto ext : {".ini", ".mes", ".lib", ".wav", ".ogg"}) {
             auto list = ocha_list_files(env, ext);
@@ -381,9 +377,7 @@ struct Runtime : Reader<Machine> {
             arc.fingerprint =
                 (arc.fingerprint ^ ocha::runtime::fnv1a(file.code.data(), u32(file.code.size()))) *
                 16777619u;
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "AI6WIN MES");
-        return OCHA_READY;
+        return ready(env, "AI6WIN MES");
     }
 };
 } // namespace ai6win

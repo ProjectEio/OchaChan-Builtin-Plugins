@@ -127,6 +127,38 @@ struct Interface : Screen {
         label(env, vm.text, x + size, y + size * 5 / 3, size, w - size * 2, rgb(0xffffff));
         return true;
     }
+    void publish(const vector<Area> &visible)const{
+        array<OchaControl,OCHA_MAX_CONTROLS> controls{};
+        unsigned count=0;
+        auto button=[&](int id,const char *text){
+            if(count<controls.size())controls[count++]=ocha_button(id,text);
+        };
+        for(const auto &b:visible){
+            if(count>=controls.size())break;
+            if(b.action>=MusicLevel && b.action<=EffectsLevel) {
+                static constexpr const char *caption[]={"音乐","语音","音效"};
+                int i=b.action-MusicLevel;
+                controls[count++]=ocha_slider(b.action,caption[i],int(saved.levels[i]),0,100,1);
+            } else button(b.action,b.text.c_str());
+        }
+        if(panel==Panel::None && active() && !hidden){
+            if(stable()){
+                button(OCHA_ACT_QSAVE,"快存");
+                button(OCHA_ACT_SAVE,"保存");
+                button(OCHA_ACT_LOG,"回看");
+            }
+            if(vm.stop==Stop::Text){
+                button(OCHA_ACT_AUTO,"自动");
+                button(OCHA_ACT_HIDE_UI,"隐藏界面");
+            }
+            button(OCHA_ACT_MENU,"菜单");
+        }
+        if(panel==Panel::History){
+            button(OCHA_ACT_LEFT,"上一页");
+            button(OCHA_ACT_RIGHT,"下一页");
+        }
+        ocha_ui(env,controls.data(),count);
+    }
     bool render() {
         bool pixels = output.attached;
         if (!stage(vm, env, pixels))
@@ -155,7 +187,9 @@ struct Interface : Screen {
             }
         }
         int index = 0;
-        for (auto &b : buttons()) {
+        auto visible=buttons();
+        publish(visible);
+        for (auto &b : visible) {
             bool on = focus == index++;
             if (pixels) {
                 box(b.x, b.y, b.w, b.h, on ? 0x875629 : 0x482d20, 222);

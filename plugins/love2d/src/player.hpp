@@ -3,6 +3,8 @@
 #include <string_view>
 
 struct Runtime : ocha::retro::Player {
+    Runtime() : Player("ocha_lutro") {}
+
     static bool archive(const std::vector<uint8_t> &data) {
         auto u16 = [&](size_t i) -> size_t { return data[i] | (data[i+1] << 8); };
         auto u32 = [&](size_t i) { return u16(i) | (u16(i+2) << 16); };
@@ -35,6 +37,6 @@ struct Runtime : ocha::retro::Player {
             if (text.find("love.") == text.npos && text.find("lutro.") == text.npos)
                 return ocha_index_game(env);
         } else if (!archive(data)) return ocha_index_game(env);
-        return accept(env, "libocha_lutro.so", "Lutro", "LÖVE / Lutro");
+        return accept(env, "Lutro", "LÖVE / Lutro");
     }
 };

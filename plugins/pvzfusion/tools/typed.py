@@ -171,10 +171,10 @@ def plan():
         if a in NATIVE:
             proto = NATIVE[a]
         elif a in rows:
-            candidates = {signature(r) for r in rows[a]}
-            if len(candidates) != 1 or None in candidates:
+            signatures = {signature(r) for r in rows[a]}
+            if len(signatures) != 1 or None in signatures:
                 continue
-            proto = candidates.pop()
+            proto = signatures.pop()
         else:
             continue
         types[a] = prototype(a, proto)

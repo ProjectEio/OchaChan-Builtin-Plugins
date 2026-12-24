@@ -3,6 +3,7 @@
 #include "inputs.hpp"
 #include "sound.hpp"
 #include <deque>
+#include <type_traits>
 
 namespace ocha::playback {
 namespace {
@@ -32,46 +33,62 @@ struct Button {
 };
 
 template <class VM, class Store = Resources, class Extension = void,
-          class SaveData = Saves> struct Reader {
+          class SaveData = Saves, class Mixer = Sound, class Renderer = Stage> struct Reader {
     using Mark = decltype(SaveData::latest);
     const char *saveName;
     explicit Reader(const char *slot) : saveName(slot) {}
     ~Reader() { stop(); }
     Store arc;
-    string path, entry, title, cover, theme;
-    Scene previous;
+    string entry, title, cover, theme;
+    decltype(VM::scene) previous;
     float fade = 1;
     double elapsed = 0, previousTime = 0;
     VM player;
-    Stage stage;
-    Sound sound;
+    Renderer stage;
+    Mixer sound;
     SaveData saves;
     Panel panel = Panel::None;
-    bool atTitle = true, hidden = false, started = false;
+    bool atTitle = true, hidden = false, inBackground = false;
     int automatic = 0, focus = 0, pressed = 0, historyOffset = 0;
     deque<string> history;
     ocha_session host = nullptr;
     static constexpr u32 white = 0xfffaf9ff, accent = 0xffd9c8ff;
 
+    bool reading() const { return !atTitle && panel == Panel::None; }
+    bool canAdvance() const { return reading() && player.choices.empty(); }
+
     void tell(OchaNotice notice, const char *value) { ocha_notify(host, notice, value); }
     void message(const char *value) { tell(OCHA_NOTICE_MESSAGE, value); }
     bool persist() {
-        if (runtime::writeSaveFile(ocha_save_dir(host), saveName, &saves, sizeof(saves)))
-            return true;
+        if constexpr (requires { saves.write(ocha_save_dir(host), saveName); }) {
+            if (saves.write(ocha_save_dir(host), saveName)) return true;
+        } else {
+            static_assert(std::is_trivially_copyable_v<SaveData>);
+            if (runtime::writeSaveFile(ocha_save_dir(host), saveName, &saves, sizeof(saves)))
+                return true;
+        }
         message("存档写入失败");
         return false;
     }
     void stop() {
-        if (started) {
+        if (host) {
             sound.stop(host);
             stage.clear();
-            started = false;
+            host = nullptr;
         }
         player = {};
         arc = {};
-        path.clear();
         history.clear();
-        host = nullptr;
+    }
+    bool beginParse(ocha_session env, string &source) {
+        stop();
+        source = ocha_get(env, OCHA_FIELD_ENTRY);
+        return ocha_valid_path(source.c_str());
+    }
+    int ready(ocha_session env, const char *runtimeName) {
+        title = ocha_get(env, OCHA_FIELD_TITLE);
+        ocha_set(env, OCHA_FIELD_RUNTIME, runtimeName);
+        return OCHA_READY;
     }
     void volumes() {
         lock_guard<mutex> guard(sound.lock);
@@ -95,16 +112,21 @@ template <class VM, class Store = Resources, class Extension = void,
     }
     int onStart(ocha_session h, ocha_event) {
         host = h;
+        inBackground = false;
         if constexpr (requires { Extension::readerInputs(h); })
             Extension::readerInputs(h);
         else
             runtime::readerInputs(h);
-        started = true;
         saves = {};
-        if (!runtime::loadSaveFile(ocha_save_dir(h), saveName, &saves, sizeof(saves)) ||
-            saves.format != 2 || saves.fingerprint != arc.fingerprint || saves.speed > 4 ||
-            saves.volume[0] > 5 || saves.volume[1] > 5 || saves.volume[2] > 5)
-            saves = {};
+        if constexpr (requires { saves.read(ocha_save_dir(h), saveName, arc.fingerprint); }) {
+            saves.read(ocha_save_dir(h), saveName, arc.fingerprint);
+        } else {
+            static_assert(std::is_trivially_copyable_v<SaveData>);
+            if (!runtime::loadSaveFile(ocha_save_dir(h), saveName, &saves, sizeof(saves)) ||
+                saves.format != 2 || saves.fingerprint != arc.fingerprint || saves.speed > 4 ||
+                saves.volume[0] > 5 || saves.volume[1] > 5 || saves.volume[2] > 5)
+                saves = {};
+        }
         saves.fingerprint = arc.fingerprint;
         if (arc.fontSize)
             ocha_set_font(h, arc.font.c_str(), 0, arc.fontSize);
@@ -122,17 +144,37 @@ template <class VM, class Store = Resources, class Extension = void,
         focus = 0;
         if (!player.choices.empty())
             automatic = 0;
-        if (!player.text.empty()) {
+        bool transient = false;
+        if constexpr (requires(const Extension *ext) { ext->transientPage(); })
+            transient = static_cast<const Extension *>(this)->transientPage();
+        bool record = !transient && !player.text.empty();
+        if constexpr (requires(Extension *ext) { ext->keepHistory(); })
+            record = static_cast<Extension *>(this)->keepHistory() && record;
+        if (record) {
             history.push_back(player.text);
             if (history.size() > 80)
                 history.pop_front();
         }
-        sound.play(arc, 0, player.scene.music);
-        sound.play(arc, 1, player.scene.voice);
-        if (player.scene.stopEffect || !player.scene.effect.empty())
-            sound.play(arc, 2, player.scene.effect);
+        if constexpr (requires(Extension *ext) { ext->playPageAudio(); }) {
+            static_cast<Extension *>(this)->playPageAudio();
+        } else {
+            sound.play(arc, 0, player.scene.music);
+            if constexpr (requires(Extension *ext) { ext->deferVoice(); }) {
+                if (static_cast<Extension *>(this)->deferVoice())
+                    sound.play(arc, 1, {});
+                else
+                    sound.play(arc, 1, player.scene.voice);
+            } else
+                sound.play(arc, 1, player.scene.voice);
+            if (player.scene.stopEffect || !player.scene.effect.empty())
+                sound.play(arc, 2, player.scene.effect);
+        }
+        if (transient) return;
+        if constexpr (requires(Extension *ext) { ext->prepareBookmark(); })
+            if (!static_cast<Extension *>(this)->prepareBookmark()) return;
         saves.latest = player.mark;
-        if constexpr (!is_void_v<Extension>) static_cast<Extension *>(this)->onPage();
+        if constexpr (requires(Extension *ext) { ext->onPage(); })
+            static_cast<Extension *>(this)->onPage();
         persist();
     }
     void open(const Mark &bookmark, bool fresh = false) {
@@ -168,7 +210,8 @@ template <class VM, class Store = Resources, class Extension = void,
             present();
             return;
         }
-        if constexpr (!is_void_v<Extension>) static_cast<Extension *>(this)->onPage();
+        if constexpr (requires(Extension *ext) { ext->onPage(); })
+            static_cast<Extension *>(this)->onPage();
         message(player.ended ? "剧本已结束" : "遇到暂不支持的剧本指令");
         titleScreen();
     }
@@ -241,7 +284,8 @@ template <class VM, class Store = Resources, class Extension = void,
                 item(OCHA_ACT_HIDE_UI, "隐藏");
             }
         }
-        if constexpr (!is_void_v<Extension>) static_cast<const Extension *>(this)->extraButtons(b);
+        if constexpr (requires(const Extension *ext) { ext->extraButtons(b); })
+            static_cast<const Extension *>(this)->extraButtons(b);
         return b;
     }
 
@@ -274,20 +318,26 @@ template <class VM, class Store = Resources, class Extension = void,
         label(speaker ? line.substr(quote) : line, x, speaker ? 540 : 517, font, 1220 - x);
     }
     void draw(float dt = 0) {
-        if (fade < 1 && player.scene.duration() > 0)
-            fade = clamp(fade + dt * 1000 / player.scene.duration(), 0.f, 1.f);
-        bool active = !atTitle && panel == Panel::None;
-        if (active && dt > 0 && isfinite(dt)) elapsed += min(dt, 1.f) * 1000;
-        bool playing = active && any_of(player.scene.sprites.begin(), player.scene.sprites.end(),
+        dt = !inBackground && isfinite(dt) ? clamp(dt, 0.f, .25f) : 0.f;
+        if (fade < 1) {
+            const auto duration = player.scene.duration();
+            if (duration > 0) fade = clamp(fade + dt * 1000 / duration, 0.f, 1.f);
+        }
+        if (reading()) elapsed += dt * 1000;
+        bool playing = reading() && any_of(player.scene.sprites.begin(), player.scene.sprites.end(),
                                         [&](auto &item) { return item.second.playing(u64(elapsed)); });
-        if constexpr (!is_void_v<Extension>) {
+        if constexpr (requires(Extension *ext) { ext->customFrame(dt, playing); }) {
             if (static_cast<Extension *>(this)->customFrame(dt, playing)) return;
         }
+        sound.update(host, stage.ready);
         ocha_request_frames(host, fade < 1 || playing);
         if (panel != Panel::None)
             tell(OCHA_NOTICE_MODAL, "1");
-        if (automatic && !hidden && !atTitle && panel == Panel::None && player.choices.empty()) {
-            string delay = to_string(automatic == 2 ? 80 : (5 - saves.speed) * 1000);
+        if (automatic && !hidden && canAdvance()) {
+            unsigned ms = automatic == 2 ? 80 : (5 - saves.speed) * 1000;
+            if constexpr (requires(Extension *ext) { ext->autoDelay(); })
+                if (automatic == 1) ms = static_cast<Extension *>(this)->autoDelay();
+            string delay = to_string(ms);
             tell(OCHA_NOTICE_TIMER, delay.c_str());
         }
         // The host requests its initial text overlay before attaching a window.
@@ -295,7 +345,8 @@ template <class VM, class Store = Resources, class Extension = void,
         if (stage.ready && !stage.beginFrame())
             return;
         bool custom = false;
-        if constexpr (!is_void_v<Extension>) custom = static_cast<Extension *>(this)->customScreen();
+        if constexpr (requires(Extension *ext) { ext->customScreen(); })
+            custom = static_cast<Extension *>(this)->customScreen();
         if (custom) {
             // A full-screen overlay owns the entire scene and text layer.
         } else if (atTitle) {
@@ -333,7 +384,8 @@ template <class VM, class Store = Resources, class Extension = void,
             else if (!player.choices.front().label.empty())
                 stage.drawColorRect(0, 0, 1280, 720, 0x7606061a);
         }
-        if constexpr (!is_void_v<Extension>) static_cast<Extension *>(this)->extraDisplay();
+        if constexpr (requires(Extension *ext) { ext->extraDisplay(); })
+            static_cast<Extension *>(this)->extraDisplay();
         const auto visible = buttons();
         OchaControl controls[OCHA_MAX_CONTROLS];
         unsigned count = 0;
@@ -353,8 +405,10 @@ template <class VM, class Store = Resources, class Extension = void,
                 }
             }
             bool sel = b.active || pressed == b.command ||
-                       (i == focus && (atTitle || panel != Panel::None || b.command >= Option));
+                       (i == focus && (!reading() || b.command >= Option));
             ++i;
+            if constexpr (requires(Extension *ext) { ext->drawHotspot(b, sel); })
+                if (static_cast<Extension *>(this)->drawHotspot(b, sel)) continue;
             if constexpr (requires(Extension *ext) { ext->drawButton(b, sel); }) {
                 static_cast<Extension *>(this)->drawButton(b, sel);
                 continue;
@@ -371,12 +425,15 @@ template <class VM, class Store = Resources, class Extension = void,
             label(b.label, b.x + 6, b.y + (b.h - size * 1.16f) / 2, size, b.w - 12, white, true);
         }
         ocha_ui(host, controls, count);
-        if (stage.ready)
+        if (stage.ready) {
+            if constexpr (requires(Extension *ext) { ext->beforeSwap(); })
+                static_cast<Extension *>(this)->beforeSwap();
             stage.endFrame();
+        }
     }
 
     void action(int command) {
-        if constexpr (!is_void_v<Extension>)
+        if constexpr (requires(Extension *ext) { ext->extraAction(command); })
             if (static_cast<Extension *>(this)->extraAction(command)) return;
         if (command == OCHA_ACT_BACK || command == Close) {
             if (panel != Panel::None || hidden || automatic)
@@ -387,26 +444,22 @@ template <class VM, class Store = Resources, class Extension = void,
         }
         if (command == OCHA_ACT_UP || command == OCHA_ACT_DOWN || command == OCHA_ACT_LEFT ||
             command == OCHA_ACT_RIGHT) {
-            int n = panel == Panel::None && !atTitle ? int(player.choices.size())
-                                                     : int(buttons().size());
+            const bool back = command == OCHA_ACT_UP || command == OCHA_ACT_LEFT;
             if (panel == Panel::History) {
-                if ((command == OCHA_ACT_LEFT || command == OCHA_ACT_UP) &&
-                    historyOffset + 4 < int(history.size()))
-                    historyOffset += 4;
-                if ((command == OCHA_ACT_RIGHT || command == OCHA_ACT_DOWN) && historyOffset)
-                    historyOffset -= 4;
-            } else if (n)
-                focus =
-                    (focus + ((command == OCHA_ACT_UP || command == OCHA_ACT_LEFT) ? n - 1 : 1)) %
-                    n;
+                if (back && historyOffset + 4 < int(history.size())) historyOffset += 4;
+                if (!back && historyOffset) historyOffset -= 4;
+                return;
+            }
+            const int n = int(reading() ? player.choices.size() : buttons().size());
+            if (n) focus = (focus + (back ? n - 1 : 1)) % n;
             return;
         }
         if (command == OCHA_ACT_CONFIRM) {
-            if (panel == Panel::None && !atTitle && (hidden || automatic)) {
+            if (reading() && (hidden || automatic)) {
                 show(Panel::None);
                 return;
             }
-            if (panel == Panel::None && !atTitle && player.choices.empty()) {
+            if (canAdvance()) {
                 next();
                 return;
             }
@@ -480,14 +533,14 @@ template <class VM, class Store = Resources, class Extension = void,
             break;
         case OCHA_ACT_AUTO:
         case OCHA_ACT_SKIP:
-            if (!atTitle && player.choices.empty() && panel == Panel::None) {
+            if (canAdvance()) {
                 hidden = false;
                 int mode = command == OCHA_ACT_AUTO ? 1 : 2;
                 automatic = automatic == mode ? 0 : mode;
             }
             break;
         case OCHA_ACT_HIDE_UI:
-            if (!atTitle && panel == Panel::None) {
+            if (reading()) {
                 automatic = 0;
                 hidden = !hidden;
             }
@@ -505,6 +558,7 @@ template <class VM, class Store = Resources, class Extension = void,
         return 0;
     }
     int onSurface(ocha_session, ocha_event e) {
+        if (!e->window) sound.device.close();
         if (stage.window != e->window || !e->window) stage.clear();
         if (e->window) {
             if (!stage.attachWindow(e->window, u32(e->width), u32(e->height))) return -1;
@@ -513,11 +567,14 @@ template <class VM, class Store = Resources, class Extension = void,
         return 0;
     }
     int onPause(ocha_session, ocha_event) {
+        inBackground = true;
         sound.pause(true);
         return 0;
     }
     int onResume(ocha_session, ocha_event) {
+        inBackground = false;
         sound.pause(false);
+        sound.update(host, stage.ready);
         return 0;
     }
     int onFrame(ocha_session, ocha_event e) {
@@ -533,30 +590,27 @@ template <class VM, class Store = Resources, class Extension = void,
         return 0;
     }
     int onTimer(ocha_session, ocha_event) {
-        if (automatic && !atTitle && panel == Panel::None && player.choices.empty()) next();
+        if (!inBackground && automatic && canAdvance()) next();
         return 0;
     }
     int onCancel(ocha_session, ocha_event) {
         pressed = 0;
         return 0;
     }
-    int onDown(ocha_session, ocha_event e) {
-        pressed = 0;
+    int commandAt(ocha_event e) const {
         for (const auto &b : buttons())
-            if (b.hit(e->x, e->y)) {
-                pressed = b.command;
-                break;
-            }
+            if (b.hit(e->x, e->y)) return b.command;
+        return OCHA_ACT_NONE;
+    }
+    int onDown(ocha_session, ocha_event e) {
+        pressed = commandAt(e);
         return 0;
     }
     int onTouch(ocha_session, ocha_event e) {
-        pressed = 0;
-        for (const auto &b : buttons())
-            if (b.hit(e->x, e->y)) {
-                action(b.command);
-                return 0;
-            }
-        if (!atTitle && panel == Panel::None && (hidden || player.choices.empty()))
+        pressed = OCHA_ACT_NONE;
+        if (const int command = commandAt(e))
+            action(command);
+        else if (reading() && (hidden || player.choices.empty()))
             action(OCHA_ACT_CONFIRM);
         return 0;
     }

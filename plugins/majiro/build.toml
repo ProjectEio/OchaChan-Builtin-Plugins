@@ -1,3 +1,15 @@
 native = true
 matrix = false
 hints = [".arc", ".mjo"]
+android_builder = "majiro_media"
+windows_builder = "majiro_media"
+cache = ["ffmpeg.tgz", "freetype.tgz"]
+builder_files = ["majiro_glyphs.cpp", "native_media.py", "native_media.sh", "media/decoder.cpp", "system4/build_android.py", "system4/sources.json"]
+
+[runtime_files]
+"libmajiro_media.so" = "libmajiro_media.so"
+"assets/licenses/ffmpeg.txt" = "license.txt"
+
+[windows_runtime_files]
+"majiro_media.dll" = "majiro_media.dll"
+"assets/licenses/ffmpeg.txt" = "license-win.txt"

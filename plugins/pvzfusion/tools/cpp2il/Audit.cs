@@ -47,9 +47,9 @@ sealed class Audit : IResolver, IDisposable
             if (assembly == null || !types.TryGetValue(assembly, out var definitions)) return null;
             if (definitions.TryGetValue(type.FullName, out var declaring))
             {
-                var candidates = declaring.Methods.Where(m => m.Name == method.Name &&
+                var matches = declaring.Methods.Where(m => m.Name == method.Name &&
                     comparer.Equals(m.Signature, method.Signature)).Take(2).ToArray();
-                if (candidates.Length == 1) return new(assembly, candidates[0].FullName);
+                if (matches.Length == 1) return new(assembly, matches[0].FullName);
             }
             return new(assembly, method.FullName);
         }

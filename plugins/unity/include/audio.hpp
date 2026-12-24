@@ -5,7 +5,7 @@
 #include <mutex>
 
 #ifdef __ANDROID__
-#include <aaudio/AAudio.h>
+#include "runtime/stereo.hpp"
 #include <chrono>
 #include <thread>
 #endif
@@ -279,7 +279,7 @@ struct AudioEngine {
     std::atomic<bool> threadRun{false};
     std::thread audioThread{};
 
-    // A single writer thread owns the blocking AAudio output stream.
+    // A single writer thread owns the AAudio output stream.
     void writerLoop() noexcept {
         static constexpr u32 kChunkFrames = 1024;
         float buf[kChunkFrames * 2u];
@@ -290,8 +290,8 @@ struct AudioEngine {
             }
             std::memset(buf, 0, sizeof(buf));
             mixInto(buf, kChunkFrames);
-            aaudio_result_t rc = AAudioStream_write(
-                stream, buf, static_cast<int32_t>(kChunkFrames), 100000000ll /* 100ms */);
+            auto active = [&] { return threadRun.load(std::memory_order_relaxed); };
+            auto rc = ocha::runtime::writeStereo(stream, buf, kChunkFrames, active);
             if (rc < 0 && threadRun.load(std::memory_order_relaxed)) {
                 if (rc == AAUDIO_ERROR_DISCONNECTED)
                     break;

@@ -93,6 +93,7 @@ struct Runtime {
         sync(1, Timeline::Voice, seek);
         sync(2, Timeline::SoundEffect, seek);
         sound.pause(!running());
+        sound.update(host, stage.ready);
         auto text = movie.at(Timeline::Lines, now.frame);
         if (stage.ready && stage.beginFrame()) {
             stage.drawColorRect(0, 0, 1280, 720, 0xff000000);

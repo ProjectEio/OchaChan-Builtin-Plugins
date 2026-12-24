@@ -4,7 +4,7 @@
 namespace ocha::pack {
 // Entertainment Executive Engine PackDat3, ArcFormats/EntExec/ArcCAB.cs.
 // The packed length precedes the expanded length in each directory record.
-inline bool mountE3PackDat(FILE *f, u64 fileSize, MountedPack &out) {
+inline bool readDirectory(FILE *f, u64 fileSize, MountedPack &out, vector<u32> *unpacked) {
     u8 h[12];
     if (fileSize < sizeof(h) || !readExactAt(f, 0, h, sizeof(h)) || memcmp(h, "PackDat3", 8))
         return false;
@@ -19,10 +19,15 @@ inline bool mountE3PackDat(FILE *f, u64 fileSize, MountedPack &out) {
         if (fread(row, 1, sizeof(row), f) != sizeof(row) || !row[0])
             return false;
         u64 offset = le(row + 0x100), length = le(row + 0x104);
-        if (offset < start || offset + length > fileSize)
+        if (offset < start || !length || offset + length > fileSize)
             return false;
+        if (unpacked)
+            unpacked->push_back(le(row + 0x108));
         out.entries.push_back({fixedString(row, 0x100), offset, length});
     }
     return true;
+}
+inline bool mountE3PackDat(FILE *f, u64 fileSize, MountedPack &out) {
+    return readDirectory(f, fileSize, out, nullptr);
 }
 } // namespace ocha::pack

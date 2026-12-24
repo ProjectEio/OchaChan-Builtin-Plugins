@@ -1,14 +1,12 @@
 #pragma once
 #include "archive_index.hpp"
 
-namespace ocha::pack {
-// GEM / vnengine AXRe archive header validator.
-inline bool mountGemAxrHeader(FILE *f, u64 fileSize, MountedPack &out) {
-    u8 h[16];
-    if (fileSize <= 16 || !readExactAt(f, 0, h, 16) || memcmp(h, "AXRe", 4))
-        return false;
-    out.format = "GEM AXRe";
-    out.entries.push_back({"__axr__", 4, fileSize - 4});
-    return true;
+namespace gem {
+// AXRe can identify the engine, but the header contains no script entry.
+// The player still requires the actual database pair and every referenced file.
+inline bool hasAxrHeader(const char *path) {
+    unsigned char h[17];
+    return ocha::runtime::readFileAt(path, 0, h, sizeof(h)) == sizeof(h) &&
+           !memcmp(h, "AXRe", 4);
 }
-} // namespace ocha::pack
+} // namespace gem

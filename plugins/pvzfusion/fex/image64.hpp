@@ -58,20 +58,60 @@ class Image {
         return end ? std::string_view(p, end-p) : std::string_view{};
     }
 
-    bool scanImports(size_t rva, size_t n) {
+    static std::string_view ordinal(std::string_view module, uint16_t index) {
+        if (module=="OLEAUT32.dll") {
+            switch (index) {
+            case 4: return "SysAllocStringLen";
+            case 6: return "SysFreeString";
+            case 7: return "SysStringLen";
+            case 15: return "SafeArrayCreate";
+            case 16: return "SafeArrayDestroy";
+            case 17: return "SafeArrayGetDim";
+            case 19: return "SafeArrayGetUBound";
+            case 20: return "SafeArrayGetLBound";
+            case 23: return "SafeArrayAccessData";
+            case 24: return "SafeArrayUnaccessData";
+            case 77: return "SafeArrayGetVartype";
+            }
+        } else if (module=="WS2_32.dll") {
+            constexpr std::string_view baseNames[] = {
+                "", "accept", "bind", "closesocket", "connect", "getpeername","getsockname",
+                "getsockopt","htonl","htons","ioctlsocket","inet_addr","inet_ntoa","listen",
+                "ntohl","ntohs","","recvfrom","select","send","","setsockopt","shutdown","socket"};
+            if (index<24) return baseNames[index];
+            switch (index) {
+            case 51: return "gethostbyaddr";
+            case 57: return "gethostname";
+            case 111: return "WSAGetLastError";
+            case 115: return "WSAStartup";
+            case 116: return "WSACleanup";
+            case 151: return "__WSAFDIsSet";
+            }
+        }
+        return {};
+    }
+    size_t importDirectory = 0, importSize = 0;
+    template<class F> bool scanImports(size_t rva, size_t n, F bind) {
+        unsigned count = 0;
         if (!fits(memory, rva, n) || n % 20) return false;
         for (size_t i = rva; i < rva + n; i += 20) {
             size_t thunk = read(memory, i);
             const auto name = read(memory, i + 12);
             size_t slot = read(memory, i + 16);
-            if (!name && !thunk && !slot) return i + 20 == rva + n;
+            if (!name && !thunk && !slot) {
+                if (i + 20 != rva + n || (imports && imports != count)) return false;
+                imports = count;
+                return true;
+            }
             if (text(name).empty() || !slot || !thunk) return false;
             for (;; thunk += 8, slot += 8) {
                 if (!fits(memory, thunk, 8) || !fits(memory, slot, 8)) return false;
                 const auto target = read<uint64_t>(memory, thunk);
                 if (!target) break;
-                if (!(target >> 63) && (target >= memory.size() || text(uint32_t(target) + 2).empty())) return false;
-                if (++imports > 4096) return false;
+                if (!(target>>63) && target >= memory.size()) return false;
+                auto key = target>>63 ? ordinal(text(name),uint16_t(target)) : text(uint32_t(target)+2);
+                if (key.empty() || slot < 0x2bfc000 || ++count > 4096) return false;
+                if (!bind(text(name), key, memory.data()+slot)) return false;
             }
         }
         return false;
@@ -98,11 +138,23 @@ class Image {
 
 public:
     uint32_t relocations = 0, apiCount = 0, imports = 0, tlsCallbacks = 0;
+    std::span<const uint8_t> exceptions;
     Image() = default;
     Image(const Image &) = delete;
     Image &operator=(const Image &) = delete;
     ~Image() { if (!memory.empty()) munmap(memory.data(), memory.size()); }
     uintptr_t base() const { return reinterpret_cast<uintptr_t>(memory.data()); }
+    size_t size() const { return memory.size(); }
+    uintptr_t entry() const { return base() + 0x3c4560; }
+    template<class F> bool bind(F resolver) {
+        return scanImports(importDirectory, importSize, [&](auto module, auto name, auto slot) {
+            const uintptr_t address = resolver(module, name);
+            if (!address) return false;
+            std::memcpy(slot, &address, sizeof(address));
+            return true;
+        });
+    }
+    template<class F> bool forEachExport(F visitor) const { return visit(visitor); }
     uintptr_t symbol(std::string_view key) const {
         uintptr_t result = 0;
         if (!visit([&](auto name, uint32_t rva) { if (key == name) result = base() + rva; })) return 0;
@@ -130,8 +182,14 @@ public:
             std::memcpy(memory.data()+rva, file.data()+raw, length);
             last = rva + size;
         }
-        if (!relocate(read(file, dir+40), read(file, dir+44)) ||
-            !scanImports(read(file, dir+8), read(file, dir+12))) return false;
+        const auto pdata=read(file,dir+24), pdataSize=read(file,dir+28);
+        if(pdataSize%12 || !fits(memory,pdata,pdataSize)) return false;
+        exceptions=memory.subspan(pdata,pdataSize);
+        importDirectory = read(file, dir+8);
+        importSize = read(file, dir+12);
+        if (read(file, opt+16) != 0x3c4560 ||
+            !relocate(read(file, dir+40), read(file, dir+44)) ||
+            !scanImports(importDirectory, importSize, [](auto, auto, auto) { return true; })) return false;
         const auto tls = read(file, dir+72);
         if (read(file, dir+76) != 40 || !fits(memory, tls, 40)) return false;
         const auto callbacks = read<uint64_t>(memory, tls+24) - base();

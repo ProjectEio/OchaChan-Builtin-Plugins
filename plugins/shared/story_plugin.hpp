@@ -68,7 +68,6 @@ bool scanLoose(Resources &arc, const char *dir, const string &root) {
 
 template <class VM> struct StoryGame : Reader<VM> {
     using Reader<VM>::arc;
-    using Reader<VM>::path;
     using Reader<VM>::title;
     using Reader<VM>::cover;
     using Reader<VM>::theme;
@@ -100,7 +99,6 @@ template <class VM> struct StoryGame : Reader<VM> {
             return ocha_index_only(h, "已匹配打包资源格式，当前模块仅支持明文剧本运行");
         }
         ocha_set(h, OCHA_FIELD_METADATA, entry.c_str());
-        path = ocha_data_dir(h);
         auto script = arc.read(entry, 4u << 20);
         if (!script.empty())
             arc.fingerprint ^= runtime::fnv1a(script.data(), script.size());

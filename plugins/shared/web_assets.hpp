@@ -46,7 +46,7 @@ inline bool runtimeBeside(const string &root, const string &loader, string_view 
 }
 
 // Registration only supplies data. The parser runs after the host has
-// checked the HTML marker and local scripts, in candidate priority order.
+// checked the HTML marker and local scripts, in declaration priority order.
 template <bool (*verify)(const string &, const string &, const string &)>
 int registerIndex(ocha_module_env env, ocha_exports out) {
     return ocha_register_spec(env, out, [](ocha_session s) -> int {

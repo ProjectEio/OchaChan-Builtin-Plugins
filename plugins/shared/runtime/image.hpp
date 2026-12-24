@@ -12,6 +12,14 @@ struct Image {
     vector<u32> rgba;
 };
 
+// Screen stores premultiplied RGBA pixels. The alpha byte supplied by
+// the container replaces any embedded alpha in the source color.
+inline constexpr u32 premultiplied(u32 rgb, u8 alpha) {
+    const u32 a = alpha;
+    return (a << 24) | (((rgb >> 16 & 255) * a / 255) << 16) |
+           (((rgb >> 8 & 255) * a / 255) << 8) | ((rgb & 255) * a / 255);
+}
+
 // Each command is either a literal run or a reference into the pixels already
 // written. References may overlap. The indexed format uses a smaller dictionary.
 inline bool unpack(const u8 *p, const u8 *end, u32 w, u32 h, bool mask, Bytes &out) {
@@ -228,9 +236,7 @@ inline bool loadImage(const Resources &arc, string name, Image &image) {
                     true, raw))
             return false;
         for (size_t i = 0; i < image.rgba.size(); ++i) {
-            u32 alpha = 255 - data[20 + 3 * raw[i]], c = image.rgba[i];
-            image.rgba[i] = (alpha << 24) | (((c >> 16 & 255) * alpha / 255) << 16) |
-                            (((c >> 8 & 255) * alpha / 255) << 8) | ((c & 255) * alpha / 255);
+            image.rgba[i] = premultiplied(image.rgba[i], u8(255 - data[20 + 3 * raw[i]]));
         }
     }
     return true;

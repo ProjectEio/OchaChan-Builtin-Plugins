@@ -245,6 +245,56 @@ inline constexpr Box help[] = {
     {1692,  935,   60,   32}, // 1
     {1758,  935,   60,   32}, // 2
 };
+inline constexpr unsigned char tracks[] = {
+    0, 1, 3, 5, 43, 47, 7, 41, 45, 9, 11, 25,
+    24, 27, 33, 37, 17, 15, 13, 35, 57, 59, 19, 39,
+    31, 21, 29, 66, 68, 70, 72, 74, 76, 81, 82,
+};
+inline constexpr unsigned char reels[] = {
+    32, 34, 35, 1, 3, 4, 5, 2, 25, 26, 0, 33,
+};
+inline constexpr unsigned textColors[][2] = {
+    {0xffffff, 0x000000},
+    {0x5080ff, 0x000000},
+    {0xff7080, 0x000000},
+    {0xffa0f8, 0x000000},
+    {0x46ff80, 0x000000},
+    {0x90ffff, 0x000000},
+    {0xffff70, 0x000000},
+    {0x80ffc0, 0x000000},
+    {0xffb080, 0x000000},
+    {0xb080ff, 0x000000},
+    {0x000000, 0x808080},
+    {0x000000, 0x5080ff},
+    {0x000000, 0xff7080},
+    {0x000000, 0xffa0f8},
+    {0x000000, 0x268840},
+    {0x000000, 0x409999},
+    {0x000000, 0x888830},
+    {0x000000, 0x80ffc0},
+    {0x000000, 0xffb080},
+    {0x000000, 0xb080ff},
+    {0xd0d0d0, 0x000000},
+    {0xd0d0ff, 0x000000},
+    {0xffd0d0, 0x000000},
+    {0xffd0ff, 0x000000},
+    {0xd0ffd0, 0x000000},
+    {0xd0ffff, 0x000000},
+    {0xffffd0, 0x000000},
+    {0xe8ffd0, 0x000000},
+    {0xffe8d0, 0x000000},
+    {0xd0e8ff, 0x000000},
+    {0xffffff, 0x808080},
+    {0xffffff, 0x5080ff},
+    {0xffffff, 0xff7080},
+    {0xffffff, 0xffa0f8},
+    {0xffffff, 0x46ff80},
+    {0xffffff, 0x90ffff},
+    {0xffffff, 0xffff70},
+    {0xffffff, 0x80ffc0},
+    {0xffffff, 0xffb080},
+    {0xffffff, 0xb080ff},
+};
 inline constexpr unsigned char advance[] = {
     32, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17,
     17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17,

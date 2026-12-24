@@ -31,7 +31,8 @@ public final class RealLiveActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final NativeBridge vm = new NativeBridge();
     private GameView game;
-    private boolean loaded, ready, stopping, done;
+    private enum Phase { IDLE, RUNNING, STOPPING }
+    private Phase phase = Phase.IDLE;
     private AlertDialog menu;
 
     static void registerPlayers(PlayerRegistry players) {
@@ -60,7 +61,6 @@ public final class RealLiveActivity extends Activity {
             System.loadLibrary("c++_shared");
             System.loadLibrary("rlvm");
             vm.setDiagnosticsDir(getIntent().getStringExtra("save"));
-            loaded = true;
         } catch (LinkageError e) {
             fail("无法加载 RealLive 运行库");
             return;
@@ -68,6 +68,7 @@ public final class RealLiveActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setDecorFitsSystemWindows(false);
         game = new GameView();
+        phase = Phase.RUNNING;
         setContentView(game);
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::showMenu);
@@ -80,10 +81,11 @@ public final class RealLiveActivity extends Activity {
 
     private void complete(String report) {
         if (isFinishing() || isDestroyed()) return;
-        done = true;
+        boolean stopped = phase == Phase.STOPPING;
+        phase = Phase.IDLE;
         game.refresh();
-        if (report == null || !report.contains("RUN OK") || (!ready && !stopping)
-                || (!stopping && !report.contains("halted = yes"))) {
+        if (report == null || !report.contains("RUN OK") ||
+                (!stopped && (game.image == null || !report.contains("halted = yes")))) {
             fail("RealLive 运行中断，请检查起始场景、游戏资源和容器中的 reallive/rlvm-log.txt");
             return;
         }
@@ -106,17 +108,17 @@ public final class RealLiveActivity extends Activity {
     }
 
     private void stop() {
-        if (stopping || done) return;
-        stopping = true;
+        if (phase != Phase.RUNNING) return;
+        phase = Phase.STOPPING;
         vm.setEngineSuspended(false);
         vm.requestStop();
         ui.postDelayed(() -> {
-            if (!done) fail("RealLive 未能及时退出，请检查最近的存档");
+            if (phase == Phase.STOPPING) fail("RealLive 未能及时退出，请检查最近的存档");
         }, 8000);
     }
 
     private void showMenu() {
-        if (stopping || done || (menu != null && menu.isShowing())) return;
+        if (phase != Phase.RUNNING || (menu != null && menu.isShowing())) return;
         String[] items = {"继续游戏", "右键菜单", "向上滚动", "向下滚动", "退出游戏"};
         menu = new AlertDialog.Builder(this).setTitle("RealLive").setItems(items, (dialog, i) -> {
             switch (i) {
@@ -141,24 +143,24 @@ public final class RealLiveActivity extends Activity {
             case KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT -> 306;
             default -> 0;
         };
-        if (!loaded || key == 0) return super.dispatchKeyEvent(event);
+        if (phase != Phase.RUNNING || key == 0) return super.dispatchKeyEvent(event);
         if (event.getRepeatCount() == 0) vm.keyEvent(key, event.getAction() == KeyEvent.ACTION_DOWN);
         return true;
     }
 
     @Override protected void onPause() {
-        if (loaded && !stopping && !done) vm.setEngineSuspended(true);
+        if (phase == Phase.RUNNING) vm.setEngineSuspended(true);
         super.onPause();
     }
 
     @Override protected void onResume() {
         super.onResume();
-        if (loaded && !done) vm.setEngineSuspended(false);
+        if (phase == Phase.RUNNING) vm.setEngineSuspended(false);
     }
 
     @Override protected void onDestroy() {
         ui.removeCallbacksAndMessages(null);
-        if (loaded && !done) vm.requestStop();
+        if (phase == Phase.RUNNING) vm.requestStop();
         super.onDestroy();
         if (Application.getProcessName().equals(getPackageName() + ":reallive"))
             Process.killProcess(Process.myPid());
@@ -176,15 +178,15 @@ public final class RealLiveActivity extends Activity {
 
         void refresh() {
             if (!frame.update(vm)) return;
-            if (image == null || image.getWidth() != frame.width || image.getHeight() != frame.height) {
+            boolean first = image == null;
+            if (first || image.getWidth() != frame.width || image.getHeight() != frame.height) {
                 image = Bitmap.createBitmap(frame.width, frame.height, Bitmap.Config.ARGB_8888);
                 image.setHasAlpha(false);
                 x = frame.width * .5f;
                 y = frame.height * .5f;
             }
             image.copyPixelsFromBuffer(frame.pixels);
-            if (!ready) {
-                ready = true;
+            if (first) {
                 ResultReceiver receiver = getIntent().getParcelableExtra("frame", ResultReceiver.class);
                 if (receiver != null) receiver.send(RESULT_OK, null);
             }
@@ -202,7 +204,7 @@ public final class RealLiveActivity extends Activity {
                 target.set(dx, dy, getWidth() - dx, getHeight() - dy);
                 canvas.drawBitmap(image, null, target, paint);
             }
-            if (!done) postInvalidateOnAnimation();
+            if (phase != Phase.IDLE) postInvalidateOnAnimation();
         }
 
         void rightClick() {

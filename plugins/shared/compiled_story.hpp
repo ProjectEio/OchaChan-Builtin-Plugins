@@ -9,9 +9,7 @@ struct CompiledStory : Story {
             labels[lower(trim(l.substr(7)))] = i + 1;
     }
     bool moreChoices() override {
-        if (pc < lines.size() && lines[pc].starts_with("@choice "))
-            return true;
-        return false;
+        return pc < lines.size() && lines[pc].starts_with("@choice ");
     }
     void selectTarget(const string &target) override {
         if (auto it = labels.find(lower(trim(target))); it != labels.end())
@@ -27,11 +25,7 @@ struct CompiledStory : Story {
             return;
         }
         if (raw.starts_with("@goto ")) {
-            string tgt = lower(trim(raw.substr(6)));
-            if (auto it = labels.find(tgt); it != labels.end())
-                pc = it->second;
-            else
-                failed = true;
+            CompiledStory::selectTarget(raw.substr(6));
             return;
         }
         if (raw.starts_with("@bg ")) {
@@ -59,7 +53,7 @@ struct CompiledStory : Story {
             string body = raw.substr(8);
             auto tab = body.find('\t');
             if (tab == string::npos)
-                option(body, "");
+                option(body);
             else
                 option(body.substr(0, tab), body.substr(tab + 1));
             return;

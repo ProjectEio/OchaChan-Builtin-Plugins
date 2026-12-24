@@ -35,6 +35,8 @@ void returnTitle() {
     storeHistory();
     if (host)
         persist();
+    stopRingtone();
+    list(Closed);
     pc.reset();
     pc.splash = true;
     pc.slide = 0;
@@ -52,14 +54,34 @@ int positive() const {
     default: return pc.question + 2;
     }
 }
+int questionLines() const {
+    int first = pc.question;
+    return first == 73 ? 3 : first == 52 || first == 55 || first == 56 ? 1 : 2;
+}
+int questionWidth() const {
+    int w = 546;
+    for (int i = 0; i < questionLines(); ++i)
+        w = max(w, min(1620, 72 + int(arc.words.get(pc.question + i, true).size()) * 24));
+    return w;
+}
+int answerRight() const {
+    return 957 + questionWidth() / 2 - 42;
+}
+int answerWidth(int choice) const {
+    return max(96, int(arc.words.get(positive() + 1 - choice, true).size()) * 24);
+}
+int answerX(int choice) const {
+    return answerRight() - answerWidth(0) - (choice ? 60 + answerWidth(1) : 0);
+}
 void promptButtons(vector<Button> &b) const {
     b.clear();
     if (information()) {
         b.push_back({Pc::ConfirmNo, "确认", 0, 0, 1280, 720});
         return;
     }
-    b.push_back(Pc::region(Pc::ConfirmNo, "取消", {971, 546, 341, 62}));
-    b.push_back(Pc::region(Pc::ConfirmYes, "确认", {609, 546, 341, 62}));
+    for (int choice = 0; choice < 2; ++choice)
+        b.push_back(Pc::region(choice ? Pc::ConfirmYes : Pc::ConfirmNo, choice ? "确认" : "取消",
+                               {answerX(choice) - 24, 518, answerWidth(choice) + 48, 90}));
 }
 bool questionInput(int cmd) {
     if (cmd >= OCHA_ACT_UP && cmd <= OCHA_ACT_RIGHT && !information()) {
@@ -80,6 +102,10 @@ bool questionInput(int cmd) {
         return true;
     switch (kind) {
     case 0:
+        // Older ABI 8 hosts ignore the optional request and stay at title.
+        returnTitle();
+        tell(OCHA_NOTICE_CLOSE_GAME, "1");
+        break;
     case 38:
         returnTitle();
         break;
@@ -102,31 +128,22 @@ bool questionInput(int cmd) {
 }
 void drawQuestion() {
     tell(OCHA_NOTICE_MODAL, "1");
-    stage.drawColorRect(0, 0, 1280, 720, 0x74000000);
-    int first = pc.question;
-    int count = first == 73 ? 3 : first == 52 || first == 55 || first == 56 ? 1 : 2;
-    float w = 818;
-    for (int i = 0; i < count && stage.ready; ++i) {
-        auto text = stage.texture(arc, "text/" + arc.words.get(first + i, true));
-        w = max(w, min(1620.f, text.w + 105.f));
-    }
+    int count = questionLines();
+    float w = float(questionWidth());
     float left = 957 - w / 2;
-    float y = 342 - (count - 2) * 53.f;
-    chip("data01", 0, 1270, 795, 259, layout::px(left), layout::px(y), layout::px(w),
-         layout::px(300 + (count - 2) * 53.f));
+    // The pane has transparent borders outside the logical text area.
+    chip("data01", 0, 1270, 795, 259, layout::px(left - 8), 228, layout::px(w + 16), 174);
     for (int i = 0; i < count; ++i)
-        pcText(arc.words.get(first + i, true), left + 56, y + 12 + 53 * i, 48, w - 93);
+        pcText(arc.words.get(pc.question + i, true), left + 48, 354 + 51 * i, 48, w - 64);
     if (information())
         return;
     for (int choice = 0; choice < 2; ++choice) {
-        float x = choice ? 609 : 971;
+        int x = answerX(choice);
         bool active = pressed ? pressed == (choice ? Pc::ConfirmYes : Pc::ConfirmNo) : focus == choice;
         if (active)
-            stage.drawColorRect(layout::px(x), 365, layout::px(341), 39, 0x8da6bce0);
-        pcText(arc.words.get(positive() + 1 - choice, true), x, 548, 45, 341,
-               active ? white : 0xffaaaaaa, true);
+            highlight(float(x), 561, float(answerWidth(choice)));
+        pcText(arc.words.get(positive() + 1 - choice, true), float(x), 547.5f, 48, float(answerWidth(choice)));
     }
-    prompt(Prompt::Choose);
 }
 bool slotInput(int cmd) {
     int totalPages = pc.pages(pc.quick);
@@ -182,7 +199,7 @@ bool slotInput(int cmd) {
         bool quick = pc.quick;
         pc.quick = false;
         pc.sub = atTitle ? Pc::Load : Pc::Main;
-        show(Panel::None);
+        leaveDesktop();
         if (atTitle)
             focus = quick ? 0 : 1;
         return true;
@@ -225,19 +242,21 @@ void slotButtons(vector<Button> &b) const {
 static string two(unsigned n) {
     return to_string(100 + n % 100).substr(1);
 }
-string chapterName(const StoryMark &m) const {
+int chapterCaption(const StoryMark &m) const {
     auto it = arc.scripts.find(m.chapterId);
-    if (it == arc.scripts.end())
-        return {};
     unsigned chapter = 0;
-    if (sscanf(it->second.c_str(), "sg%2u", &chapter) != 1 || chapter > 11)
-        return {};
-    if (!chapter)
-        return arc.words.get(108);
-    int index = 107 + 2 * chapter;
-    if (chapter == 11 || (chapter == 10 && m.chapterId > 176))
-        index += 2;
-    return arc.words.get(index) + PcText::latin(" ") + arc.words.get(index + 1);
+    if (it==arc.scripts.end() || sscanf(it->second.c_str(),"sg%2u",&chapter)!=1 || chapter>11)
+        return -1;
+    if (!chapter) return 108;
+    if (chapter==11 || (chapter==10 && (m.chapterId>176 || (m.line&StoryMark::alternateTitle))))
+        ++chapter;
+    return 108+2*int(chapter);
+}
+string chapterName(const StoryMark &m) const {
+    int index=chapterCaption(m);
+    if (index<0) return {};
+    if (index==108) return arc.words.get(index);
+    return arc.words.get(index-1) + PcText::latin(" ") + arc.words.get(index);
 }
 void slotPreview(int n, float x, float y) {
     int index = slotIndex(n);
@@ -253,7 +272,7 @@ void slotPreview(int n, float x, float y) {
         if (!tex.id && info.bg < 512)
             tex = stage.texture(arc, "bg/" + to_string(info.bg));
         if (tex.id) {
-            stage.drawQuad(tex.id, layout::px(x), layout::px(y), 160, 90, white, false);
+            stage.drawQuad(tex.id, layout::px(x) + 1, layout::px(y) + 1, 160, 90, white, false);
             return;
         }
         stage.drawColorRect(layout::px(x), layout::px(y), 160, 90, 0xff000000);
@@ -274,30 +293,53 @@ void slotScreen() {
                                 (hasPrompt() ? pc.returnFocus : focus) == i;
         if (active)
             pcChip(atlas, 1920, 0, 791, 168, r.x, r.y);
-        slotPreview(n, r.x + 15.5f, r.y + 15);
+        // A new thumbnail is published after the save message disappears.
+        bool writingNew = panel == Panel::Save && pc.saveTick > 0 && pc.writingSlot == n &&
+                          pc.wasEmpty;
+        if (writingNew)
+            pcChip("savemenu", 2713, 0, 241, 137, r.x + 15.5f, r.y + 15);
+        else
+            slotPreview(n, r.x + 15.5f, r.y + 15);
         auto lock = layout::save[8 + i];
         pcChip("savemenu", locked(logical) ? 1926 : 1976, 277, 42, 42, lock.x - 2.5f, lock.y + 6.5f);
         auto field = [&](const string &s, float x, float y, float size, float w, u32 color = white) {
             pcText(s, r.x + x, r.y + y, size, w, color);
         };
-        field(arc.words.get(11) + PcText::latin(two(n + 1)), 268.5f, 20.5f, 30, 174);
-        if (!mark.page) {
-            field(arc.words.get(6), 268.5f, 62, 37, 320);
+        field(arc.words.get(11), 270.5f, 22.5f, 27, 72);
+        field(PcText::latin(two(n + 1),true), 330.5f, 22.5f, 27, 72);
+        if (!mark.page || writingNew) {
+            field(arc.words.get(6), 270.5f, 63, 36, 320);
             continue;
         }
-        field(chapterName(mark), 449, 17, 28, 322);
+        int caption=chapterCaption(mark);
+        if (caption>108) field(arc.words.get(caption-1),625.5f,22.5f,27,157);
+        if (caption>=0) field(arc.words.get(caption),270.5f,63,36,496);
         if (stamp.signature == signature(mark) && stamp.date) {
-            string date = to_string(stamp.date / 10000) + "/" + two(stamp.date / 100) + "/" +
-                          two(stamp.date) + " " + two(stamp.minute / 60) + ":" + two(stamp.minute % 60);
-            field(arc.words.get(7) + PcText::latin("  ") + timeLabel(stamp.elapsed), 279, 63, 30, 487);
-            field(arc.words.get(8) + PcText::latin("  " + date), 357, 114, 28, 421);
+            auto clock = [](unsigned seconds) {
+                return to_string(seconds/3600) + ":" + two(seconds/60%60) + ":" + two(seconds%60);
+            };
+            string date = two(stamp.date/100) + "/" + two(stamp.date) + "/" +
+                          to_string(stamp.date/10000) + " " + two(stamp.minutes()/60) + ":" +
+                          two(stamp.minutes()%60) + ":" + two(stamp.seconds());
+            constexpr u32 cyanText = 0xff64f4ff;
+            field(arc.words.get(7), 387, 111, 24, 148, cyanText);
+            field(arc.words.get(8), 387, 138, 24, 148, cyanText);
+            auto number = [&](const string &label, int y) {
+                float x = 766.f - label.size()*12.f;
+                for (char c : label) {
+                    field(PcText::latin(string(1,c)), x, float(y), 23, 12, cyanText);
+                    x += 12;
+                }
+            };
+            number(clock(stamp.elapsed),111);
+            number(date,138);
         } else {
             auto &info = pc.quick ? pc.book->recent[quickIndex(n)] : pc.book->manual[n];
-            field(PcText::latin(Pc::calendar(info.date)), 279, 62, 30, 489);
+            field(PcText::latin(Pc::calendar(info.date)), 357, 103, 24, 422);
             auto line = arc.story.find(mark.chapterId);
-            u32 row = (mark.line & ~StoryMark::currentMail) - 1;
+            u32 row = (mark.line & StoryMark::lineMask) - 1;
             if (line != arc.story.end() && row < line->second.lines.size())
-                field(PcText::split(line->second.lines[row]).second, 357, 114, 26, 423);
+                field(PcText::split(line->second.lines[row]).second, 357, 134, 24, 423);
         }
     }
     int count = pc.pages(pc.quick);
@@ -311,6 +353,52 @@ void slotScreen() {
         pcChip(atlas, 2403, 171, 56, 60, 1734, 868.5f);
     } else
         pcText(PcText::latin(to_string(slotPage + 1) + "/10"), 1293, 909, 48, 141);
-    if (!hasPrompt())
-        prompt(Prompt::Save);
+    prompt(Prompt::Save);
+    if (pc.saveTick > 0 && panel == Panel::Save && !hasPrompt())
+        messageWindow({85});
+}
+// F12 reads this EGL target during presentation, before the buffer swap.
+// It never reads the Android display or other applications.
+bool writeScreenshot(const string &directory, string &name) {
+#if defined(__ANDROID__) || defined(OCHA_TEST_PBUFFER)
+    u32 w = stage.surfaceW, h = stage.surfaceH;
+    if (!stage.ready || !w || !h || directory.empty() || u64(w) * h > (9u << 20))
+        return false;
+    vector<u32> pixels(size_t(w) * h);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    if (glGetError() != GL_NO_ERROR)
+        return false;
+    // Both GL readbacks and positive-height BMPs are bottom up.
+    for (auto &v : pixels)
+        v = 0xff000000u | (v & 0x0000ff00) | ((v & 255) << 16) | ((v >> 16) & 255);
+    u32 bytes = w * h * 4;
+    u32 header[]{54 + bytes, 0, 54, 40, w, h, 0x00200001, 0, bytes, 0, 0, 0, 0};
+    auto now = PcHistory::now(0, 0);
+    string prefix = "STEINS-GATE-" + to_string(now.date) + "-" + two(now.minutes() / 60) +
+                    two(now.minutes() % 60) + two(now.seconds());
+    for (int i = 0; i < 100; ++i) {
+        name = prefix + (i ? "-" + two(i) : "") + ".bmp";
+        string path = directory + "/" + name;
+        auto out = runtime::openBinary(path.c_str(), "wbx");
+        if (!out)
+            continue;
+        bool ok = fwrite("BM", 1, 2, out) == 2 &&
+                  fwrite(header, 1, sizeof header, out) == sizeof header &&
+                  fwrite(pixels.data(), 1, bytes, out) == bytes;
+        return fclose(out) == 0 && ok;
+    }
+#else
+    (void)directory;
+    (void)name;
+#endif
+    return false;
+}
+void beforeSwap() {
+    if (!exchange(pc.screenshot, false))
+        return;
+    string name;
+    if (writeScreenshot(arc.previewDir, name))
+        message(("已保存到存档目录 " + name).c_str());
+    else
+        message("截图保存失败");
 }

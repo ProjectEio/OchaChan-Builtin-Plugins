@@ -5,6 +5,8 @@
 #endif
 
 struct Runtime : ocha::retro::Player {
+    Runtime() : Player("ocha_easyrpg") {}
+
     int onParse(ocha_session env) {
         const char *entry = ocha_get(env, OCHA_FIELD_ENTRY);
         if (!ocha_suffix(entry, "rpg_rt.ldb")) return ocha_index_game(env);
@@ -23,7 +25,7 @@ struct Runtime : ocha::retro::Player {
         if (!valid("RPG_RT.ldb", "\013LcfDataBase") || !valid("RPG_RT.lmt", "\012LcfMapTree")
             || !valid(".lmu", "\012LcfMapUnit")) return ocha_index_game(env);
         files = ocha::rpg::projectFiles;
-        return accept(env, "libocha_easyrpg.so", "EasyRPG", "RPG Maker 2000/2003");
+        return accept(env, "EasyRPG", "RPG Maker 2000/2003");
     }
 
     int onStart(ocha_session env, ocha_event event) {
@@ -34,7 +36,7 @@ struct Runtime : ocha::retro::Player {
         // EasyRPG has process-wide C++ objects referenced from thread-local
         // destructors. Keep the code resident between game threads. The SDK
         // still owns each session handle and runs unload_game + deinit.
-        const char *path = ocha_lib_path(env, "libocha_easyrpg.so");
+        const char *path = ocha_lib_path(env, library);
         if (!path) return -1;
         void *resident = dlopen(path, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
         if (!resident) return -1;

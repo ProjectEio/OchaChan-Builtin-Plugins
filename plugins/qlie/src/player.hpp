@@ -272,22 +272,11 @@ struct Machine {
         return false;
     }
     bool restore(const Story &files, const string &entry, const Bookmark &saved) {
-        if (!saved.page || saved.count > saved.answers.size() || saved.page > 50000 ||
-            !files.scripts.count(entry))
+        if (!saved.valid(50000) || !files.scripts.count(entry))
             return false;
         arc = &files;
         at = {entry, 0};
-        while (mark.page < saved.page) {
-            int pick = -1;
-            if (!choices.empty()) {
-                if (mark.count == saved.count)
-                    return false;
-                pick = saved.answers[mark.count];
-            }
-            if (!step(pick))
-                return false;
-        }
-        return mark.count == saved.count;
+        return saved.replayChoices(*this);
     }
     bool validate(unsigned &budget) {
         while (!ended && budget) {
@@ -321,11 +310,10 @@ struct Machine {
 struct Runtime : Reader<Machine, Story> {
     Runtime() : Reader("qlie") {}
     int onParse(ocha_session env) {
-        stop();
-        string file = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(file.c_str()) || !lower(file).ends_with(".s"))
+        string file;
+        if (!beginParse(env, file) || !lower(file).ends_with(".s"))
             return ocha_index_only(env, "FilePack 暂不能启动，需要独立的 QLIE 场景");
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         auto base = file.substr(0, file.rfind('/') + 1);
         entry = resourceName(file.substr(base.size()));
         auto list = ocha_list_files(env, ".s");
@@ -350,9 +338,7 @@ struct Runtime : Reader<Machine, Story> {
         unsigned limit = 500000;
         if (!check.restore(arc, entry, Bookmark{1}) || !check.validate(limit))
             return ocha_index_only(env, "QLIE 未到达输入、跳转错误或路线没有结束");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "QLIE AVG");
-        return OCHA_READY;
+        return ready(env, "QLIE AVG");
     }
 };
 } // namespace qlie

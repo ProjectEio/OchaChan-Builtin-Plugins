@@ -2,6 +2,8 @@
 #include "retro_player.hpp"
 
 struct Runtime : ocha::retro::Player {
+    Runtime() : Player("ocha_tic80") {}
+
     bool cartridge() const {
         bool code = false;
         for (size_t i = 0; i < bytes.size();) {
@@ -23,6 +25,6 @@ struct Runtime : ocha::retro::Player {
             if (ocha_equal(ocha_get(env, OCHA_FIELD_FORMAT), "TIC-80 cart")) return OCHA_DECLINED;
             return ocha_index_game(env);
         }
-        return accept(env, "libocha_tic80.so", "TIC-80", "TIC-80 cart");
+        return accept(env, "TIC-80", "TIC-80 cart");
     }
 };

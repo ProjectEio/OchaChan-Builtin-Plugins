@@ -45,9 +45,13 @@ inline bool mountDataPack5(FILE *f, u64 fileSize, MountedPack &out) {
         le(h + 56))
         return false;
     auto packed = le(h + 52), n = le(h + 60), base = le(h + 64), index = le(h + 68);
-    if (!n || n > 200000 || packed > 32u << 20 || index < sizeof h ||
-        u64(index) + (packed ? packed : n * 104) > base || base > fileSize)
+    if (!n || n > 200000 || packed > 32u << 20 || index < sizeof h || base < sizeof h ||
+        base > fileSize)
         return false;
+    auto directoryEnd = u64(index) + (packed ? packed : n * 104);
+    if (directoryEnd > fileSize || (index <= base && directoryEnd > base))
+        return false;
+    auto end = index > base ? u64(index) : fileSize;
     vector<u8> table(n * 104);
     if (packed) {
         vector<u8> src(packed);
@@ -60,7 +64,7 @@ inline bool mountDataPack5(FILE *f, u64 fileSize, MountedPack &out) {
         auto e = table.data() + 104 * i;
         auto offset = u64(base) + le(e + 64);
         auto size = le(e + 68);
-        if (offset + size > fileSize)
+        if (!*e || offset + size > end)
             return false;
         out.entries.push_back({fixedString(e, 64), offset, size});
     }

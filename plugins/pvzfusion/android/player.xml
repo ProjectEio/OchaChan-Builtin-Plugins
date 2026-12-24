@@ -1,0 +1,7 @@
+<player xmlns:android="http://schemas.android.com/apk/res/android" registrar="FusionPlayer">
+    <activity android:name="dev.ocha.FusionActivity" android:exported="false"
+        android:process=":pvzfusion" android:screenOrientation="sensorLandscape"
+        android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+        android:hardwareAccelerated="true" android:resizeableActivity="false"
+        android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|uiMode|navigation|locale|layoutDirection|fontScale"/>
+</player>

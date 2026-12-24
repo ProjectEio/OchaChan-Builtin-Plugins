@@ -206,11 +206,9 @@ struct Playback {
 struct Runtime : Reader<Playback, Table> {
     Runtime() : Reader("glib") {}
     int onParse(ocha_session env) {
-        stop();
-        entry = ocha_get(env, OCHA_FIELD_ENTRY);
-        path = ocha_data_dir(env);
-        if (!ocha_valid_path(entry.c_str()))
+        if (!beginParse(env, entry))
             return OCHA_API_ERROR;
+        const string path = ocha_data_dir(env);
         if (!lower(entry).ends_with(".bcs"))
             return ocha_index_only(env, "GLib 需要单个 BCS/GMS 场景，暂不执行 GML_ARC 包");
         auto base = entry.substr(0, entry.rfind('/') + 1);
@@ -239,9 +237,7 @@ struct Runtime : Reader<Playback, Table> {
         auto n = fileSize(source);
         if (n > 16u << 20 || !arc.parse(Entry{source, 0, u32(n)}.read()))
             return ocha_index_only(env, "GLib BCS/GMS 压缩流、场景列、行序或语音不受支持");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "GLib BCS/GMS");
-        return OCHA_READY;
+        return ready(env, "GLib BCS/GMS");
     }
 };
 } // namespace glib

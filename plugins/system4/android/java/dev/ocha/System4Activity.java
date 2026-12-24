@@ -45,7 +45,6 @@ public final class System4Activity extends SDLActivity {
     private int speed = 100;
     private AlertDialog menu;
     private TextView cursor, status;
-    private String manual;
     private volatile QuestResume quest;
     private final AliceMidi midi = new AliceMidi();
     private final AliceInput input = new AliceInput(this);
@@ -87,17 +86,18 @@ public final class System4Activity extends SDLActivity {
         String saves = getIntent().getStringExtra("saves");
         String boot = getIntent().getStringExtra("boot");
         nativeSetenv("XSYSTEM4_CRASH_LOG_PATH", saves + "/crash.log");
-        if (runtime() != AliceRuntime.SYSTEM4)
-            return runtime().arguments(new File(boot), saves);
-        // SDL calls this on SDLThread before the VM opens the save directory.
-        try {
-            quest = QuestResume.open(boot, saves);
-            if (quest != null) quest.prepare();
-        } catch (IOException e) {
-            ui.post(() -> toast("中断档处理失败  " + e.getMessage()));
+        AliceRuntime runtime = runtime();
+        if (runtime == AliceRuntime.SYSTEM4) {
+            // SDL calls this on SDLThread before the VM opens the save directory.
+            try {
+                quest = QuestResume.open(boot, saves);
+                if (quest != null) quest.prepare();
+            } catch (IOException e) {
+                ui.post(() -> toast("中断档处理失败，" + e.getMessage()));
+            }
+            nativeSetenv("XSYSTEM4_HOME", saves);
         }
-        nativeSetenv("XSYSTEM4_HOME", saves);
-        return runtime().arguments(new File(boot), saves);
+        return runtime.arguments(new File(boot), saves);
     }
 
     @Override protected void onCreate(Bundle state) {
@@ -105,7 +105,6 @@ public final class System4Activity extends SDLActivity {
             WebView.setDataDirectorySuffix("system4");
         super.onCreate(state);
         if (mBrokenLibraries) return;
-        manual = getIntent().getStringExtra("manual");
         cursor = overlay(Gravity.TOP | Gravity.LEFT);
         cursor.setText("◉");
         cursor.setShadowLayer(4f, 0, 0, Color.BLACK);
@@ -164,6 +163,7 @@ public final class System4Activity extends SDLActivity {
     }
 
     private void showManual() {
+        String manual = getIntent().getStringExtra("manual");
         if (manual == null) {
             toast("游戏包没有附带本地说明书");
             return;

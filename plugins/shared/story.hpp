@@ -159,21 +159,24 @@ string rootPrefix(const string &entry) {
     return n ? path.substr(0, path.size() - n) : dirOf(path);
 }
 
+struct StoryChoice : Choice {
+    string target, file = {}, expression = {};
+};
+
 struct StoryState {
     const Resources *arc = nullptr;
     string root, currentFile;
-    vector<string> lines, targets;
+    vector<string> lines;
     vector<pair<string, size_t>> callStack;
     unordered_map<string, size_t> labels;
     map<string, string> images, vars;
     map<string, int> layers;
-    vector<Choice> choices;
+    vector<StoryChoice> choices;
     Scene scene;
     Bookmark mark;
     string text, speaker, title;
-    int width = 1280, height = 720, lastLayer = 0, selected = 0;
-    bool ended = false, failed = false, waitingNext = false;
-    bool autoAdvance = false;
+    int width = 1280, height = 720, lastLayer = 0;
+    bool ended = false, failed = false;
     size_t pc = 0;
     int budget = 1000000;
 };
@@ -184,6 +187,9 @@ struct Story : StoryState {
     virtual void indexLine(const string &line, size_t i) = 0;
     virtual bool moreChoices() { return false; }
     virtual void selectTarget(const string &target) { jump(target); }
+    virtual void choose(const StoryChoice &choice) {
+        if (!choice.target.empty()) selectTarget(choice.target);
+    }
     virtual string initialLabel() const { return {}; }
     virtual bool appendLine(const string &line) {
         lines.push_back(trim(line));
@@ -371,14 +377,13 @@ struct Story : StoryState {
             pc = it->second;
     }
 
-    void option(string label, string target) {
+    void option(string label, string target = {}) {
         label = trim(label);
         if (label.empty() || choices.size() >= 12) {
             failed = true;
             return;
         }
-        choices.push_back({label, int(choices.size() + 1)});
-        targets.push_back(trim(target));
+        choices.push_back({{std::move(label), int(choices.size() + 1)}, trim(target)});
     }
 
     void say(string s) {
@@ -425,7 +430,6 @@ struct Story : StoryState {
     bool advance() {
         text.clear();
         choices.clear();
-        targets.clear();
         scene.fadeMs = scene.motionMs = scene.shakeMs = 0;
         scene.entrances.clear();
         scene.tracks.clear();
@@ -462,28 +466,18 @@ struct Story : StoryState {
         if (ended || failed)
             return false;
         if (!choices.empty()) {
-            if (choice < 0 || size_t(choice) >= choices.size())
+            if (choice < 0 || size_t(choice) >= choices.size() || mark.count >= mark.answers.size())
                 return false;
-            selected = choices[choice].result;
-            if (mark.count >= mark.answers.size())
-                return false;
-            mark.answers[mark.count++] = u8(selected);
-            string target = targets[choice];
-            choices.clear();
-            targets.clear();
-            if (!target.empty()) {
-                selectTarget(target);
-                if (failed)
-                    return false;
-            }
+            const auto &item = choices[choice];
+            mark.answers[mark.count++] = u8(item.result);
+            choose(item);
+            if (failed) return false;
         }
         return advance();
     }
 
     bool restore(const Resources &files, const string &entry, const Bookmark &target) {
-        if (!target.page || target.page > 100000 || target.count > target.answers.size())
-            return false;
-        if (!start(files, entry))
+        if (!target.valid(100000) || !start(files, entry))
             return false;
         u32 idx = 0;
         while (mark.page < target.page) {

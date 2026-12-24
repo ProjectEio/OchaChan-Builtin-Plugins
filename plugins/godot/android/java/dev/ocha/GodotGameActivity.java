@@ -1,6 +1,5 @@
 package dev.ocha;
 
-import android.os.Bundle;
 import android.os.ResultReceiver;
 import java.io.File;
 import org.godotengine.godot.Godot;
@@ -8,15 +7,9 @@ import org.godotengine.godot.GodotActivity;
 
 /** Runs in :godot so engine globals cannot outlive the game session. */
 public final class GodotGameActivity extends GodotActivity {
-    private File saves;
-
-    @Override public void onCreate(Bundle state) {
-        saves = new File(getIntent().getStringExtra("save"));
-        super.onCreate(state);
-    }
-
     @Override public File getFilesDir() {
-        return saves == null ? super.getFilesDir() : saves;
+        if (getIntent() == null) return super.getFilesDir();
+        return new File(getIntent().getStringExtra("save"));
     }
 
     @Override public void onGodotMainLoopStarted() {

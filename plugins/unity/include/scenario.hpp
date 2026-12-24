@@ -15,11 +15,31 @@ struct Bookmark {
     u32 decisions = 0;
 };
 
+enum Slider { Opacity = 0, Speed, AutoSpeed, Master, Music, Sfx, Voice, SliderCount };
+
+struct Bank {
+    static constexpr int kSlotCount = 90;
+    static constexpr u32 kMagic = 0x55474132u;
+
+    u32 magic = 0;
+    u32 version = 0;
+    Bookmark latest{};
+    Bookmark quick{};
+    Bookmark slots[kSlotCount]{};
+    u8 seen[ScriptBook::kAlbumSize]{};
+    float sliders[SliderCount]{};
+    u32 toggles = 0;
+    struct Preview {
+        u32 name = 0, variant = 0;
+    } previews[kSlotCount]{};
+};
+
 struct Story {
     int pc = 0;
     int choices = 0;
     int selection = 0;
-    int ended = 0;
+    u32 decisions = 0;
+    bool ended = false;
     const Ref *background = nullptr;
     const Ref *event = nullptr;
     Actor cast[8]{};
@@ -33,22 +53,23 @@ struct ScenarioPlayer {
 
     const Row *history[kLogSize]{};
     u32 historyCount = 0;
-    u8 unlocked[ScriptBook::kAlbumSize]{};
+    Bank &bank;
     Story story{};
-    Bookmark save{};
 
     AnimationState anim{};
     AudioEngine *audio = nullptr;
     ocha_session host = nullptr;
-    bool stopOnNextVoice = true;
+
+    explicit ScenarioPlayer(Bank &bank) noexcept : bank(bank) {}
+
+    Bookmark bookmark(const ScriptBook &book) const noexcept {
+        return {book.checksum, story.pc, story.decisions};
+    }
 
     void reset() noexcept {
         historyCount = 0;
         story = Story{};
-        save = Bookmark{};
         anim.reset();
-        for (int i = 0; i < ScriptBook::kAlbumSize; ++i)
-            unlocked[i] = 0;
     }
 
     int findActorSlot(const char *name) const noexcept {
@@ -205,18 +226,15 @@ struct ScenarioPlayer {
                 if (story.event) {
                     for (int i = 0; i < book.albumCount; ++i)
                         if (story.event == book.album[i].picture)
-                            unlocked[i] = 1;
+                            bank.seen[i] = 1;
                 }
                 setSpeaker(res, r->a);
                 if (audio) {
-                    if (r->voice && *r->voice) {
-                        if (const AudioRef *clip = res.lookupAudio(r->voice))
-                            audio->playVoice(host, clip, stopOnNextVoice, 1.0f);
-                        else if (stopOnNextVoice)
-                            audio->stopVoice();
-                    } else if (stopOnNextVoice) {
+                    const bool stopOnNext = (bank.toggles & (1u << 3)) != 0;
+                    if (const auto *clip = res.lookupAudio(r->voice))
+                        audio->playVoice(host, clip, stopOnNext, 1.0f);
+                    else if (stopOnNext)
                         audio->stopVoice();
-                    }
                 }
                 return true;
             }
@@ -280,7 +298,7 @@ struct ScenarioPlayer {
                     ++story.choices;
                 return story.choices <= 4;
             } else if (ocha_equal(cmd, "EndScenario")) {
-                story.ended = 1;
+                story.ended = true;
                 if (audio) {
                     audio->stopBgm(0.5f);
                     audio->stopSfx();
@@ -296,46 +314,33 @@ struct ScenarioPlayer {
         if (which < 0 || which >= story.choices || story.selection >= 16)
             return false;
         const u32 shift = static_cast<u32>(story.selection++) * 2u;
-        save.decisions = (save.decisions & ~(3u << shift)) | (static_cast<u32>(which) << shift);
+        story.decisions |= static_cast<u32>(which) << shift;
         story.pc = label(book, book.rows[story.pc + which].a);
         return advance(book, res);
     }
 
-    bool begin(const ScriptBook &book, const ResourceTable &res, bool resume) noexcept {
-        historyCount = 0;
-        story = Story{};
-        anim.reset();
-        if (!resume)
-            save.decisions = 0;
-        AudioEngine *savedAudio = audio;
-        if (resume)
-            audio = nullptr; // Don't spam audio cues while fast-forwarding to bookmark.
-        bool ok = advance(book, res);
-        if (!ok) {
-            audio = savedAudio;
-            return false;
-        }
-        if (!resume)
-            return true;
-        for (int n = 0; n < book.rowCount && !story.ended; ++n) {
-            if (story.pc == save.line) {
-                audio = savedAudio;
-                anim.settle();
-                return true;
-            }
+    bool begin(const ScriptBook &book, const ResourceTable &res) noexcept {
+        reset();
+        return advance(book, res);
+    }
+
+    bool restore(const ScriptBook &book, const ResourceTable &res, Bookmark target) noexcept {
+        // Replay only the path to the saved line, without playing its audio cues.
+        auto *output = audio;
+        audio = nullptr;
+        bool ok = begin(book, res);
+        for (int n = 0; ok && !story.ended && story.pc != target.line && n < book.rowCount; ++n) {
             if (story.choices) {
-                if (story.selection >= 16 ||
-                    !choose(book, res, static_cast<int>((save.decisions >> (2 * story.selection)) & 3u))) {
-                    audio = savedAudio;
-                    return false;
-                }
-            } else if (!advance(book, res)) {
-                audio = savedAudio;
-                return false;
+                ok = choose(book, res, target.decisions & 3u);
+                target.decisions >>= 2;
+            } else {
+                ok = advance(book, res);
             }
         }
-        audio = savedAudio;
-        return false;
+        audio = output;
+        if (!ok || story.ended || story.pc != target.line) return false;
+        anim.settle();
+        return true;
     }
 };
 

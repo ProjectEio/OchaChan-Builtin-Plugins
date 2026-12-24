@@ -301,7 +301,7 @@ struct Machine {
         return true;
     }
     bool restore(const Resources &arc, const string &entry, const Bookmark &saved) {
-        if (!saved.page || saved.page > 100000 || saved.count > saved.answers.size())
+        if (!saved.valid(100000))
             return false;
         auto bytes = arc.read(entry, 12u << 20);
         script = make_unique<Script>();
@@ -313,26 +313,19 @@ struct Machine {
             !script->load({reinterpret_cast<const char *>(bytes.data()), bytes.size()}) ||
             !go("Start", false))
             return false;
-        while (mark.page < saved.page) {
-            if (!choices.empty() && mark.count >= saved.count)
-                return false;
-            if (!step(choices.empty() ? -1 : saved.answers[mark.count]))
-                return false;
-        }
-        return mark.count == saved.count;
+        return saved.replayChoices(*this);
     }
 };
 
 struct Runtime : Reader<Machine> {
     Runtime() : Reader("monogatari") {}
     int onParse(ocha_session env) {
-        stop();
-        string selected = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(selected.c_str()) || !lower(selected).ends_with("js/script.js"))
+        string selected;
+        if (!beginParse(env, selected) || !lower(selected).ends_with("js/script.js"))
             return ocha_index_only(env, "未找到 Monogatari 剧本");
         constexpr string_view scriptPath = "js/script.js";
         const string root = selected.substr(0, selected.size() - scriptPath.size());
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         if (ocha_has_capability(env, OCHA_CAP_LOCAL_WEB) && browserProject(path + "/" + root))
             return OCHA_DECLINED;
         entry = "js/script.js";
@@ -364,9 +357,7 @@ struct Runtime : Reader<Machine> {
         arc.fingerprint = ocha::runtime::fnv1a(bytes.data(), u32(bytes.size()));
         auto defaults = arc.read("js/storage.js", 1u << 20);
         arc.fingerprint ^= ocha::runtime::fnv1a(defaults.data(), u32(defaults.size()));
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "Monogatari");
-        return OCHA_READY;
+        return ready(env, "Monogatari");
     }
 };
 } // namespace monogatari

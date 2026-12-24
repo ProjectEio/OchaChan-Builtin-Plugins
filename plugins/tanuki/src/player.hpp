@@ -179,7 +179,7 @@ struct Player {
         return true;
     }
     bool restore(const Scenario &s, const string &, const Bookmark &save) {
-        if (save.count || !save.page || save.page > s.pages.size())
+        if (!save.valid(s.pages.size(), 0))
             return false;
         script = &s;
         mark.page = save.page - 1;
@@ -189,11 +189,9 @@ struct Player {
 struct Runtime : Reader<Player, Scenario> {
     Runtime() : Reader("tanuki") {}
     int onParse(ocha_session env) {
-        stop();
-        entry = ocha_get(env, OCHA_FIELD_ENTRY);
-        path = ocha_data_dir(env);
-        if (!ocha_valid_path(entry.c_str()))
+        if (!beginParse(env, entry))
             return OCHA_API_ERROR;
+        const string path = ocha_data_dir(env);
         if (!lower(entry).ends_with(".csv"))
             return ocha_index_only(env, "Tanuki 暂不支持打包的 TAC 剧本");
         auto base = entry.substr(0, entry.rfind('/') + 1);
@@ -225,9 +223,7 @@ struct Runtime : Reader<Player, Scenario> {
         auto size = fileSize(src);
         if (size > (8u << 20) || !arc.parse(Entry{src, 0, u32(size)}.read()))
             return ocha_index_only(env, "Tanuki 场景列、行序或语音不支持");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "Tanuki CSV");
-        return OCHA_READY;
+        return ready(env, "Tanuki CSV");
     }
 };
 } // namespace tanuki

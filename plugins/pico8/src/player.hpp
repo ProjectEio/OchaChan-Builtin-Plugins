@@ -3,6 +3,8 @@
 #include <string_view>
 
 struct Runtime : ocha::retro::Player {
+    Runtime() : Player("ocha_retro8") {}
+
     int onParse(ocha_session env) {
         auto file = ocha_get(env, OCHA_FIELD_ENTRY);
         if (!ocha::retro::read(env, file, bytes, 2u << 20)) return OCHA_DECLINED;
@@ -18,6 +20,6 @@ struct Runtime : ocha::retro::Player {
                 text.find_first_not_of(" \r\n\t", lua + 8) == text.npos)
                 return ocha_index_game(env);
         }
-        return accept(env, "libocha_retro8.so", "Retro8", "PICO-8");
+        return accept(env, "Retro8", "PICO-8");
     }
 };

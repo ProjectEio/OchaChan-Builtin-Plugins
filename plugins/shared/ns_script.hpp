@@ -59,7 +59,7 @@ struct NSLanguage : Story {
         size_t address;
     };
     vector<Loop> loops;
-    vector<pair<int, Choice>> buttons;
+    vector<StoryChoice> buttons;
     string selectionVar;
     bool appendLine(const string &raw) override {
         string line = trim(raw);
@@ -137,7 +137,6 @@ struct NSLanguage : Story {
     void selectTarget(const string &target) override {
         if (target[0] == '=') {
             vars[selectionVar] = target.substr(1);
-            buttons.clear();
         } else if (target[0] == '>') {
             if (remember()) jump(target.substr(1));
         } else jump(target);
@@ -232,15 +231,12 @@ struct NSLanguage : Story {
             if (buttons.size() >= 64) { failed = true; return; }
             float sx = 1280.f / width, sy = 720.f / height;
             if (num(a[3]) > 0 && num(a[4]) > 0)
-                buttons.emplace_back(int(num(a[0])), Choice{"", int(buttons.size() + 1),
-                    num(a[1])*sx, num(a[2])*sy, num(a[3])*sx, num(a[4])*sy});
+                buttons.push_back({{"", int(buttons.size() + 1), num(a[1])*sx, num(a[2])*sy,
+                                    num(a[3])*sx, num(a[4])*sy}, "=" + to_string(int(num(a[0])))});
         } else if (op == "btnwait" && !a.empty()) {
             selectionVar = lower(a[0]);
             if (buttons.empty()) { failed = true; return; }
-            for (const auto &[id, rect] : buttons) {
-                choices.push_back(rect);
-                targets.push_back("=" + to_string(id));
-            }
+            choices.swap(buttons);
         } else if (op == "goto" && !a.empty()) jump(a[0]);
         else if (op == "bgm" && !a.empty()) scene.music = resource(expand(a[0]), true);
         else if (op == "bgmstop") scene.music.clear();

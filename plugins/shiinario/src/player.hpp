@@ -278,28 +278,23 @@ struct Machine {
         return false;
     }
     bool restore(const Book &src, const string &, const Bookmark &saved) {
-        if (!saved.page || saved.page > src.code.size() || saved.count)
+        if (!saved.valid(src.code.size(), 0))
             return false;
         book = &src;
         width = src.width;
         height = src.height;
-        while (mark.page < saved.page)
-            if (!step())
-                return false;
-        return true;
+        return saved.replayLinear(*this);
     }
 };
 struct Runtime : Reader<Machine, Book> {
     Runtime() : Reader("shiinario") {}
     static int index(ocha_session);
     int onParse(ocha_session env) {
-        stop();
-        entry = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(entry.c_str()))
+        if (!beginParse(env, entry))
             return OCHA_API_ERROR;
         if (!lower(entry).ends_with(".txt"))
             return index(env);
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         auto dir = entry.substr(0, entry.rfind('/') + 1);
         string base = dir;
         if (lower(dir).ends_with("/p/") || lower(dir) == "p/")
@@ -342,9 +337,7 @@ struct Runtime : Reader<Machine, Book> {
         }
         if (!test.ended)
             return ocha_index_only(env, "ShiinaRio 绘制或控制流未完成");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "ShiinaRio TXT / S25");
-        return OCHA_READY;
+        return ready(env, "ShiinaRio TXT / S25");
     }
 };
 } // namespace shiinario

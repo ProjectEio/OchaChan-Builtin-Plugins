@@ -97,7 +97,6 @@ struct WebGAL : Story {
         string head = trim(line.substr(0, colon));
         string body = trim(line.substr(colon + 1));
         string cmd = lower(head);
-        bool nextFlag = false;
         string whenExpr, figId, voiceFile, posMode = "center", target;
         float duration = 400;
         string mainVal = body;
@@ -118,9 +117,7 @@ struct WebGAL : Story {
                     continue;
                 string f = tok.substr(1);
                 string fl = lower(f);
-                if (fl == "next")
-                    nextFlag = true;
-                else if (fl == "left" || fl == "right" || fl == "center")
+                if (fl == "left" || fl == "right" || fl == "center")
                     posMode = fl;
                 else if (fl.starts_with("id="))
                     figId = f.substr(3);
@@ -152,8 +149,6 @@ struct WebGAL : Story {
             else
                 scene.setBackground(resource(mainVal));
             fade(duration);
-            if (!nextFlag)
-                autoAdvance = false;
             return;
         }
         if (cmd == "changefigure") {

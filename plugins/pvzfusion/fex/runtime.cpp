@@ -1,5 +1,6 @@
 #include "image64.hpp"
 #include "machine64.hpp"
+#include "unity.hpp"
 #include <android/log.h>
 #include <cerrno>
 #include <memory>
@@ -58,6 +59,7 @@ FUSION_API int pvzfusion_guest_close() {
 }
 
 FUSION_API void il2cpp_set_memory_callbacks(MemoryCallbacks *callbacks) {
+    if (player.load()) { unityCall(__func__,{uintptr_t(callbacks)}); return; }
     if (!active || !callbacks || active->entered) { errno = EINVAL; return; }
     auto table = active->machine.memoryCallbacks();
     active->machine.memory = *callbacks;
@@ -65,20 +67,28 @@ FUSION_API void il2cpp_set_memory_callbacks(MemoryCallbacks *callbacks) {
     active->allocatorReady = !active->failed;
 }
 FUSION_API void *il2cpp_alloc(size_t size) {
+    if (player.load()) return reinterpret_cast<void *>(unityCall(__func__,{size}));
     if (!active || !active->allocatorReady) { errno = ENODEV; return nullptr; }
     return reinterpret_cast<void *>(forward(__func__, size));
 }
 FUSION_API void il2cpp_free(void *p) {
+    if (player.load()) { unityCall(__func__,{uintptr_t(p)}); return; }
     if (!active || !active->allocatorReady) { errno = ENODEV; return; }
     forward(__func__, uintptr_t(p));
 }
 FUSION_API int32_t il2cpp_string_length(const void *str) {
+    if (player.load() && str) return loadAt<int32_t>(uintptr_t(str),16);
     return int32_t(forward(__func__, uintptr_t(str)));
 }
 FUSION_API uint32_t il2cpp_array_length(const void *array) {
+    if (player.load() && array) return loadAt<uint32_t>(uintptr_t(array),24);
     return uint32_t(forward(__func__, uintptr_t(array)));
 }
 FUSION_API uint32_t il2cpp_method_get_param_count(const void *method) {
+    if (player.load() && method) {
+        if (MobileAudio::owns(uintptr_t(method))) return uint32_t(unityCall(__func__,{uintptr_t(method)}));
+        return loadAt<uint8_t>(uintptr_t(method),0x52);
+    }
     return uint32_t(forward(__func__, uintptr_t(method)));
 }
 

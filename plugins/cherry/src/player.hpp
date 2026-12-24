@@ -1,103 +1,218 @@
 #pragma once
 #include "package.hpp"
 #include "scenario.hpp"
-#include "runtime/reader.hpp"
 
 namespace cherry {
-struct Runtime : Reader<Player, Script> {
+struct Runtime : Reader<Player, Script, Runtime> {
     Runtime() : Reader("cherry") {}
+    unique_ptr<Movie> playback;
+    Image atlas;
+    void stopSession() {
+        playback.reset();
+        atlas = {};
+    }
+    static bool recognized(const u8 *p, size_t n) {
+        return (n >= 7 && !memcmp(p, "Scw5.x\0", 7)) ||
+               (n >= 15 && !memcmp(p, "SCW for GsWin3\0", 15));
+    }
     int onParse(ocha_session env) {
-        stop();
-        path = ocha_data_dir(env);
-        entry = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(entry.c_str()))
+        stopSession();
+        if (!beginParse(env, entry))
             return OCHA_API_ERROR;
+        const string path = ocha_data_dir(env);
         const auto folder = entry.substr(0, entry.rfind('/') + 1);
-        const auto full = path + "/" + entry;
-        Entry scene{};
+        map<string, Entry> scripts;
         char file[1025];
-        auto addMedia = [&](string key, const Entry &asset) {
+        auto add = [&](string key, const Entry &item, bool scw) {
             key = resourceName(key);
-            if (!key.ends_with(".bmp") && !key.ends_with(".wav"))
+            if (key.empty() || !ocha_valid_path(key.c_str()))
+                return arc.fail("无效的 GsWin 文件名");
+            if (scw || key.ends_with(".scw")) {
+                if (!item.size || item.size > 32u << 20 ||
+                    !scripts.emplace(Script::name(key), item).second)
+                    return arc.fail("GsWin 脚本为空、过大或重名 " + key);
+                return true;
+            }
+            if (!key.ends_with(".bmp") && !key.ends_with(".png") && !key.ends_with(".jpg") &&
+                !key.ends_with(".jpeg") && !key.ends_with(".wav") && !key.ends_with(".ogg") &&
+                !key.ends_with(".mpg") && !key.ends_with(".m1v"))
                 return true;
             if (arc.files.contains(key))
-                return false;
-            arc.put(key, asset);
+                return arc.fail("GsWin 媒体重名 " + key);
+            arc.put(key, item);
             return true;
         };
-        for (auto ext : {".bmp", ".wav"}) {
-            auto media = ocha_list_files(env, ext);
-            while (ocha_next_path(&media, file, sizeof(file)) > 0) {
+        size_t total = 0;
+        for (auto ext :
+             {".scw", ".bmp", ".png", ".jpg", ".jpeg", ".wav", ".ogg", ".mpg", ".m1v", ".pak"}) {
+            auto list = ocha_list_files(env, ext);
+            while (ocha_next_path(&list, file, sizeof(file)) > 0) {
                 if (!ocha_valid_path(file) || !string_view(file).starts_with(folder))
                     continue;
-                string source = path + "/" + file;
-                auto size = fileSize(source);
-                if (size > 32u << 20)
+                string key = string(file).substr(folder.size());
+                string full = path + "/" + file;
+                if (!lower(key).ends_with(".pak")) {
+                    auto size = fileSize(full);
+                    if (size > UINT32_MAX || !add(key, {full, 0, u32(size)}, false))
+                        return ocha_index_only(env, arc.issue.empty() ? "GsWin 文件过大"
+                                                                      : arc.issue.c_str());
                     continue;
-                if (!addMedia(string(file).substr(folder.size()), {source, 0, u32(size)}))
-                    return ocha_index_only(env, "GsWin 媒体文件重名");
-            }
-        }
-        if (lower(entry).ends_with(".scw")) {
-            auto scripts = ocha_list_files(env, ".scw");
-            while (ocha_next_path(&scripts, file, sizeof(file)) > 0)
-                if (entry != file && string_view(file).starts_with(folder))
-                    return ocha_index_only(env, "GsWin 多脚本调度尚未支持");
-            auto n = fileSize(full);
-            if (n > 32u << 20)
-                return ocha_index_only(env, "GsWin 脚本过大");
-            scene = {full, 0, u32(n)};
-        } else {
-            auto files = ocha_list_files(env, ".pak");
-            size_t total = 0;
-            while (ocha_next_path(&files, file, sizeof(file)) > 0) {
-                string name = file;
-                if (name.substr(0, name.rfind('/') + 1) != folder || !ocha_valid_path(file))
+                }
+                if (key.find('/') != string::npos)
                     continue;
-                auto packPath = path + "/" + name;
-                array<u8, 16> header{};
-                if (ocha::runtime::readFileAt(packPath.c_str(), 0, header.data(), header.size()) !=
-                    int(header.size())) {
-                    if (name == entry)
-                        return ocha_index_only(env, "Cherry 资源包结构不完整");
+                array<u8, 72> header{};
+                int got = ocha::runtime::readFileAt(full.c_str(), 0, header.data(), header.size());
+                if (got < 16) {
+                    if (entry == file)
+                        return ocha_index_only(env, "GsWin 包头无效");
                     continue;
                 }
                 bool gs = !memcmp(header.data(), "DataPack5", 9);
+                if (gs && got >= 60 && le(header.data() + 56))
+                    return ocha_index_only(env, "GsWin DataPack5 目录受保护");
                 if (!gs && memcmp(header.data(), "CHERRY PACK ", 12))
                     continue;
                 MountedPack pack;
-                if (!(gs ? mountArchive<mountDataPack5>(packPath.c_str(), pack)
-                         : mountArchive<mountCherryPak>(packPath.c_str(), pack)))
-                    return ocha_index_only(env, "Cherry 资源包结构不完整或版本不支持");
-                total += pack.entries.size();
-                if (total > 262144)
-                    return ocha_index_only(env, "Cherry 目录过大");
-                for (const auto &item : pack.entries) {
-                    if (item.offset <= UINT32_MAX && item.size <= 32u << 20 &&
-                        !addMedia(utf8(item.name), {packPath, u32(item.offset), u32(item.size)}))
-                        return ocha_index_only(env, "GsWin 包内媒体文件重名");
-                    if (item.size < 7)
-                        continue;
-                    if (ocha::runtime::readFileAt(packPath.c_str(), item.offset, header.data(),
-                                                  7) != 7)
-                        return ocha_index_only(env, "Cherry 条目读取失败");
-                    if (memcmp(header.data(), "Scw5.x\0", 7))
-                        continue;
-                    if (!scene.path.empty() || item.offset > UINT32_MAX || item.size > 32u << 20)
-                        return ocha_index_only(env, "GsWin 多脚本调度或超大脚本尚未支持");
-                    scene = {packPath, u32(item.offset), u32(item.size)};
+                if (!(gs ? mountArchive<mountDataPack5>(full.c_str(), pack)
+                         : mountArchive<mountCherryPak>(full.c_str(), pack)))
+                    return ocha_index_only(env, "GsWin 资源包目录或边界无效");
+                if ((total += pack.entries.size()) > 262144)
+                    return ocha_index_only(env, "GsWin 资源条目过多");
+                for (auto &item : pack.entries) {
+                    if (item.offset > UINT32_MAX || item.size > UINT32_MAX)
+                        return ocha_index_only(env, "GsWin 资源范围超限");
+                    size_t n = min<size_t>(15, item.size);
+                    if (n && ocha::runtime::readFileAt(full.c_str(), item.offset, header.data(),
+                                                       n) != int(n))
+                        return ocha_index_only(env, "GsWin 包内条目不可读");
+                    if (!add(utf8(item.name), {full, u32(item.offset), u32(item.size)},
+                             recognized(header.data(), n)))
+                        return ocha_index_only(env, arc.issue.c_str());
                 }
             }
-            if (scene.path.empty()) {
-                auto msg = "Cherry 目录共 " + to_string(total) + " 个条目，未找到 Scw5.x 脚本";
-                return ocha_index_only(env, msg.c_str());
+        }
+        for (auto &[name, record] : scripts)
+            if (!arc.add(name, record.read()))
+                return ocha_index_only(env, arc.issue.c_str());
+        if (!arc.link())
+            return ocha_index_only(env, arc.issue.c_str());
+        for (const auto &[name, _] : arc.files)
+            if (name.ends_with(".ogg")) {
+                arc.decoder.load(env);
+                break;
+            }
+        if (!Player::validate(arc))
+            return ocha_index_only(env, arc.issue.c_str());
+        return ready(env, arc.modules.at(arc.entry).version == 3 ? "GsWin 3 SCW" : "GsWin Scw5.x");
+    }
+    bool extraAction(int command) const {
+        return inBackground ||
+               (reading() && player.timer && command != OCHA_ACT_BACK);
+    }
+    bool prepareBookmark() {
+        playback.reset();
+        atlas = {};
+        if (!player.movie.empty()) {
+            playback = make_unique<Movie>();
+            auto src = arc.find(player.movie);
+            if (!src || !playback->open(*src)) {
+                message("GsWin 视频无法打开");
+                playback.reset();
+                titleScreen();
+            }
+            return false;
+        }
+        if (!player.regions.empty()) {
+            if (!loadImage(arc, player.atlas, atlas)) {
+                message("GsWin 按钮图不可读");
+                titleScreen();
+                return false;
+            }
+            for (size_t i = 0; i < player.regions.size(); ++i) {
+                auto &r = player.regions[i];
+                if (player.mouseX >= r.x && player.mouseX < r.x + r.width && player.mouseY >= r.y &&
+                    player.mouseY < r.y + r.height)
+                    focus = int(i);
             }
         }
-        if (!arc.parse(scene.read(32u << 20)))
-            return ocha_index_only(env, "GsWin 5 指令、参数、索引或媒体不受支持");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "GsWin Scw5.x");
-        return OCHA_READY;
+        return !player.timer;
+    }
+    int onTimer(ocha_session h, ocha_event e) {
+        return player.timer ? 0 : Reader::onTimer(h, e);
+    }
+    void extraButtons(vector<Button> &items) const {
+        if (reading() && player.timer)
+            items.clear();
+    }
+    bool customFrame(float, bool &playing) {
+        if (atTitle) {
+            playback.reset();
+            return false;
+        }
+        if (panel != Panel::None || inBackground)
+            return false;
+        if (player.timer && elapsed >= player.timer)
+            next();
+        if (playback && !atTitle && !playback->advance(u64(elapsed))) {
+            if (playback->failed) {
+                message("GsWin 视频数据无效");
+                playback.reset();
+                titleScreen();
+            } else
+                next();
+        }
+        playing |= !atTitle && player.timer;
+        return false;
+    }
+    void pixels(const Image &image, float x, float y, float w, float h) {
+        if (!stage.ready || image.rgba.empty())
+            return;
+        auto tex = stage.uploadTexture(image.rgba.data(), image.w, image.h);
+        if (!tex)
+            return;
+        stage.drawQuad(tex, x, y, w, h, 0xffffffff, false);
+        stage.deleteTexture(tex);
+    }
+    bool drawHotspot(const Button &b, bool active) {
+        if (b.command < Option || player.regions.empty() || !reading())
+            return false;
+        auto id = size_t(b.command - Option);
+        if (id >= player.regions.size() || !stage.ready)
+            return true;
+        auto &r = player.regions[id];
+        if (!r.fits(atlas.w, atlas.h))
+            return true;
+        int x = active ? r.focusX : r.normalX, y = active ? r.focusY : r.normalY;
+        Image icon;
+        icon.w = r.width;
+        icon.h = r.height;
+        icon.rgba.resize(size_t(r.width) * r.height);
+        for (int j = 0; j < r.height; ++j)
+            copy_n(atlas.rgba.begin() + (y + j) * atlas.w + x, r.width,
+                   icon.rgba.begin() + j * r.width);
+        pixels(icon, b.x, b.y, b.w, b.h);
+        return true;
+    }
+    bool customScreen() {
+        if (!reading())
+            return false;
+        if (playback) {
+            pixels(playback->image, 0, 0, 1280, 720);
+            return true;
+        }
+        if (arc.modules.at(arc.entry).version != 3)
+            return false;
+        if (stage.ready) {
+            stage.drawColorRect(0, 0, 1280, 720, 0xff000000);
+            stage.picture(arc, player.scene.background, 160, 0, 960, 720);
+            for (auto &[slot, s] : player.scene.sprites)
+                stage.picture(arc, s.file, s.x, s.y, s.width, s.height);
+            if (player.scene.fadeMs && fade < 1)
+                stage.drawColorRect(160, 0, 960, 720, u32((1.f - fade) * 255) << 24);
+        }
+        if (!hidden && !player.text.empty())
+            dialogue();
+        return true;
     }
 };
 } // namespace cherry

@@ -1,5 +1,6 @@
 #pragma once
 #include "archive_index.hpp"
+#include <algorithm>
 
 namespace ocha::pack {
 // Per morkt/GARbro ArcFormats/Winters/ArcIFP.cs (IAGS_IFP_01 archive layout).
@@ -20,17 +21,25 @@ inline bool mountWintersIfp(FILE *f, u64 fileSize, MountedPack &out) {
         return false;
     out.format = "Winters IFP";
     u32 scripts = 0;
+    vector<std::pair<u64, u64>> ranges;
+    ranges.reserve(count);
     out.entries.reserve(count);
     for (u32 i = 0; i < count; ++i) {
         const u8 *e = table.data() + size_t(i) * 0x10;
         unsigned type = le16(e), maskType = le16(e + 2);
-        if (!type)
+        if (!type) {
+            if (maskType || le(e + 8) || le(e + 12))
+                return false;
             continue;
+        }
         u64 off = le(e + 4);
         u64 sz = le(e + 8);
         u64 mask = le(e + 12);
+        if (!sz || (mask ? maskType != 11 || type < 11 || type > 13 : maskType != 0))
+            return false;
         if (off < 0x20ull + u64(count) * 0x10ull || off + sz + mask > fileSize)
             return false;
+        ranges.emplace_back(off, off + sz + mask);
         auto name = "entry_" + to_string(i);
         const char *suffix = type == 11     ? ".bmp"
                              : type == 12   ? ".png"
@@ -43,6 +52,10 @@ inline bool mountWintersIfp(FILE *f, u64 fileSize, MountedPack &out) {
         if (maskType == 11 && mask)
             out.entries.push_back({name + "M.bmp", off + sz, mask});
     }
+    std::sort(ranges.begin(), ranges.end());
+    for (size_t i = 1; i < ranges.size(); ++i)
+        if (ranges[i].first < ranges[i - 1].second)
+            return false;
     if (scripts)
         out.format += "（" + to_string(scripts) + " 个 ISD 脚本）";
     return !out.entries.empty();

@@ -297,16 +297,9 @@ struct Machine : Project {
         return fail("事件执行量超限");
     }
     bool restore(const Resources &arc, const string &, const Bookmark &saved) {
-        if (!saved.page || saved.page > 100000 || saved.count > saved.answers.size() ||
-            !read(arc) || !prepare(arc))
+        if (!saved.valid(100000) || !read(arc) || !prepare(arc))
             return false;
-        while (mark.page < saved.page) {
-            if (!choices.empty() && mark.count >= saved.count)
-                return false;
-            if (!step(choices.empty() ? -1 : saved.answers[mark.count]))
-                return false;
-        }
-        return mark.count == saved.count;
+        return saved.replayChoices(*this);
     }
 };
 struct Runtime : Reader<Machine> {
@@ -321,7 +314,7 @@ struct Runtime : Reader<Machine> {
             return ocha_index_only(env, "尚未支持 Data.wolf 封装的游戏");
         auto root = file.substr(0, file.size() - suffix.size());
         entry = string(suffix);
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         for (auto ext : {".dat", ".mps", ".bmp", ".png", ".jpg", ".webp", ".ogg", ".wav"}) {
             auto list = ocha_list_files(env, ext);
             char name[1025];
@@ -339,9 +332,7 @@ struct Runtime : Reader<Machine> {
                                                              : player.error.c_str());
         auto data = arc.read(player.mapFile);
         arc.fingerprint = ocha::runtime::fnv1a(data.data(), u32(data.size()));
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "WOLF RPG Editor");
-        return OCHA_READY;
+        return ready(env, "WOLF RPG Editor");
     }
 };
 } // namespace wolf

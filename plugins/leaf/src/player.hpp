@@ -199,19 +199,9 @@ struct Machine {
     }
     bool restore(const Novel &files, const string &, const Bookmark &saved) {
         novel = &files;
-        if (!saved.page || saved.page > 50000 || saved.count > saved.answers.size() || !call(0, 1))
+        if (!saved.valid(50000) || !call(0, 1))
             return false;
-        while (mark.page < saved.page) {
-            int pick = -1;
-            if (!choices.empty()) {
-                if (mark.count == saved.count)
-                    return false;
-                pick = saved.answers[mark.count];
-            }
-            if (!step(pick))
-                return false;
-        }
-        return mark.count == saved.count;
+        return saved.replayChoices(*this);
     }
     bool check(u32 &remaining) {
         while (!ended) {
@@ -247,11 +237,10 @@ struct Machine {
 struct Runtime : Reader<Machine, Novel> {
     Runtime() : Reader("leaf") {}
     int onParse(ocha_session env) {
-        stop();
-        auto name = string(ocha_get(env, OCHA_FIELD_ENTRY));
-        if (!ocha_valid_path(name.c_str()))
+        string name;
+        if (!beginParse(env, name))
             return OCHA_API_ERROR;
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         if (lower(name).ends_with(".dat")) {
             auto root = name.substr(0, name.rfind('/') + 1);
             auto list = ocha_list_files(env, ".dat");
@@ -272,9 +261,7 @@ struct Runtime : Reader<Machine, Novel> {
         u32 remaining = 1000000;
         if (!check.restore(arc, entry, Bookmark{1}) || !check.check(remaining))
             return ocha_index_only(env, "SCN 事件或消息未支持、分支目标缺失或执行超限");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "Leaf SCN");
-        return OCHA_READY;
+        return ready(env, "Leaf SCN");
     }
 };
 } // namespace leaf

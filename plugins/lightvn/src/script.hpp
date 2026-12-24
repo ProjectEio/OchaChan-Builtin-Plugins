@@ -25,9 +25,9 @@ struct LightVN : Story {
             }
             return;
         }
-        for (const char *candidate : {"data/scripts/start0.txt", "data/scripts/start.txt",
-                                      "scripts/start0.txt", "scripts/start.txt"}) {
-            if (files.files.count(root + candidate)) { entry = root + candidate; break; }
+        for (const char *path : {"data/scripts/start0.txt", "data/scripts/start.txt",
+                                 "scripts/start0.txt", "scripts/start.txt"}) {
+            if (files.files.count(root + path)) { entry = root + path; break; }
         }
     }
 

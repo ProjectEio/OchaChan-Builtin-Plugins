@@ -1,5 +1,5 @@
 #pragma once
-#include "script.hpp"
+#include "pc_text.hpp"
 
 namespace ocha::mages {
 struct Letter {
@@ -7,15 +7,54 @@ struct Letter {
     string subject, contact, body;
     vector<u32> links;
     vector<string> keywords;
+    vector<u32> keywordOffsets;
     bool incoming() const { return !(kind & 1); }
 };
+// A keyword can begin halfway across a line or wrap onto the next one.
+// Store its range in the original binary glyph run, not a string search.
+struct MailSpan { int key, left, width; string text; };
+using MailLines = vector<vector<MailSpan>>;
+inline MailLines layoutMail(const Letter &mail) {
+    MailLines lines(1);
+    int x = 0;
+    size_t nextKey = 0, end = 0;
+    for (size_t i = 0; i < mail.body.size();) {
+        if (nextKey < min(mail.keywordOffsets.size(), mail.keywords.size()) &&
+            i == mail.keywordOffsets[nextKey]) {
+            end = i + mail.keywords[nextKey++].size();
+        }
+        int key = i < end ? int(nextKey) - 1 : -1;
+        if (!mail.body[i]) {
+            ++i;
+            x = 0;
+            lines.emplace_back();
+            continue;
+        }
+        if (u8(mail.body[i]) < 128 || i + 1 >= mail.body.size())
+            break;
+        int id = (u8(mail.body[i]) - 128) * 256 + u8(mail.body[i+1]);
+        int w = PcText::phoneAdvance(id,36);
+        if (x + w > 414) {
+            lines.emplace_back();
+            x = 0;
+        }
+        auto &spans = lines.back();
+        if (spans.empty() || spans.back().key != key)
+            spans.push_back({key,x,0,{}});
+        spans.back().text.append(mail.body, i, 2);
+        spans.back().width += w;
+        i += 2;
+        x += w;
+    }
+    return lines;
+}
 struct Tip {
     string category, title, reading, body, sortKey;
     int group = 9;
 };
 struct Attachment {
     u32 kind = 0;
-    vector<u32> images, tones, articles;
+    vector<u32> images, tones, articles, wallpaper;
     bool video() const { return kind == 0 || kind == 4; }
     size_t count() const { return video() ? 1 : images.size() + tones.size() + articles.size(); }
 };
@@ -27,6 +66,8 @@ struct Timeline {
 struct Directory {
     vector<Letter> mail;
     vector<pair<string, string>> contacts;
+    array<string, 82> mobileText{};
+    array<string,5> dialInstructions{};
     vector<Attachment> attachments;
     map<u32, vector<u32>> forumStops;
     vector<string> wallpaperNames, soundNames;
@@ -34,13 +75,18 @@ struct Directory {
     vector<Tip> tips;
     array<string, 12> tipHeaders;
     vector<vector<string>> threads;
+    // Each control changes the ink at a byte offset within one _ATCH row.
+    // Preserve separate controls even if a link borders a colored word.
+    struct Ink { u32 offset, index; };
+    vector<vector<vector<Ink>>> threadInk;
     map<u32, vector<pair<u32, u32>>> forumTips;
     map<u32, vector<u32>> deliveries;
     map<u32, Timeline> timelines;
     vector<u32> unreadCheck;
     map<u32, array<u32, 5>> seeds;
 
-    static bool field(const Sc3 &src, u32 index, string &out, vector<string> *keys = nullptr) {
+    static bool field(const Sc3 &src, u32 index, string &out, vector<string> *keys = nullptr,
+                      vector<u32> *positions = nullptr, vector<Ink> *colors = nullptr) {
         if (index >= (src.heap - src.strings) / 4)
             return false;
         auto at = src.strings + 4 * index;
@@ -61,15 +107,20 @@ struct Directory {
             } else if (!c) {
                 out += char(0);
             } else if (c == 9) {
+                if (colors) colors->push_back({u32(out.size()),32});
                 start = out.size();
             } else if (c == 11 && start != string::npos) {
-                if (keys && start < out.size())
+                if (colors) colors->push_back({u32(out.size()),0});
+                if (keys && start < out.size()) {
                     keys->push_back(out.substr(start));
+                    if (positions) positions->push_back(u32(start));
+                }
                 start = string::npos;
             } else if (c == 4) {
                 if (pos + 3 > end || src.bytes[pos] < 128 || src.bytes[pos] >= 160 ||
                     src.bytes[pos + 1] || src.bytes[pos + 2])
                     return false;
+                if (colors) colors->push_back({u32(out.size()),u32(src.bytes[pos]-128)});
                 pos += 3;
             } else
                 return false;
@@ -80,7 +131,13 @@ struct Directory {
     bool loadMail(const Sc3 &src) {
         if (!src.at(src.code, "\x10\x37\x04") || src.strings - src.code < 11)
             return false;
+        // The SC3 address book follows the table of 82 phone interface strings.
+        u32 words = src.label(le16(&src.bytes[src.code + 5]));
         u32 start = src.label(le16(&src.bytes[src.code + 7]));
+        if (words && start >= words && start - words == 2 * mobileText.size() && start <= src.strings)
+            for (u32 i = 0; i < mobileText.size(); ++i)
+                if (!field(src, le16(&src.bytes[words + 2 * i]), mobileText[i]))
+                    mobileText[i].clear();
         u32 limit = src.label(le16(&src.bytes[src.code + 3]));
         if (!start || limit < start || limit - start > 256)
             return false;
@@ -108,9 +165,12 @@ struct Directory {
                     item.tones.push_back(index);
                 else if (item.kind == 3 && index >= 10 && index <= 22)
                     item.articles.push_back(index);
-                else if ((item.kind == 1 || item.kind == 5) && index < 16)
+                else if ((item.kind == 1 || item.kind == 5) && index < 16) {
+                    u32 setting=le16(&src.bytes[j+2]);
+                    if (setting!=999 && setting>=19) return false;
                     item.images.push_back(index);
-                else
+                    item.wallpaper.push_back(setting);
+                } else
                     return false;
             }
         }
@@ -144,7 +204,7 @@ struct Directory {
             if ((item.attachment != 999 && item.attachment >= attachments.size()) ||
                 item.kind > 3 || !field(src, col(12), item.subject) ||
                 !field(src, col(13), item.contact) ||
-                !field(src, col(14), item.body, &item.keywords))
+                !field(src, col(14), item.body, &item.keywords, &item.keywordOffsets))
                 return false;
             for (int k = 4; k < 12 && col(k) != 999; ++k) {
                 if (col(k) >= count)
@@ -187,6 +247,7 @@ struct Directory {
             return false;
         for (; p + 2 <= end; p += 2) {
             auto &lines = threads.emplace_back();
+            auto &ink = threadInk.emplace_back();
             u32 id = le16(&src.bytes[p]), start = src.label(id), finish = src.label(id + 1);
             if (!finish)
                 finish = src.strings;
@@ -196,7 +257,7 @@ struct Directory {
                 u32 index = le16(&src.bytes[pos]);
                 if (index == 65535)
                     break;
-                if (!field(src, index, lines.emplace_back()))
+                if (!field(src, index, lines.emplace_back(),nullptr,nullptr,&ink.emplace_back()))
                     return false;
             }
         }
@@ -205,6 +266,8 @@ struct Directory {
 
     // MACROSYS2 selects one pending reply from a list of allowed message IDs.
     bool loadDeliveries(const Sc3 &macro) {
+        for (u32 i=0;i<dialInstructions.size();++i)
+            if (!field(macro,i,dialInstructions[i])) dialInstructions[i].clear();
         // MACROSYS2 calls 297 to inspect unread mail, then 289 or 291
         // to erase ranges before applying the worldline-specific changes.
         u32 start = macro.label(302), endTable = macro.label(303);
@@ -363,6 +426,18 @@ struct Phone {
     vector<u32> log;
     u32 contact = none, delay = 0, current = none, draft = none, last = none;
     u32 caller = none, selected = none;
+    // The initial address book has five entries. Later additions and
+    // replacements are separate from the list of numbers offered by Dial.
+    static constexpr u32 originalContacts=0xf | (1u<<9);
+    u32 registered=originalContacts;
+    vector<u32> addressBook(size_t limit) const {
+        vector<u32> result;
+        constexpr u32 order[]={12,7,5,4,1,3,8,9,11,0,2,6,10};
+        for (u32 id:order)
+            if (id<limit && (registered&(1u<<id)))
+                result.push_back(id);
+        return result;
+    }
     array<u32, 2> numbers{UINT32_MAX, UINT32_MAX};
     bool has(u32 id, u32 flag) const { return id < state.size() && (state[id] & (1u << flag)); }
     void set(u32 id, u32 flag, bool yes) {

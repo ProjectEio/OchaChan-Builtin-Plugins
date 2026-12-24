@@ -26,9 +26,8 @@ int ocha_index_game(ocha_session h, InspectHeader inspect) {
     if (inspect && entry && *entry && joinPath(full, sizeof(full), ocha_data_dir(h), entry) &&
         inspectPackedCount(inspect, full, &fmt, &count)) {
         char msg[192];
-        snprintf(msg, sizeof(msg), "已读取归档头 %s（共 %u 个资源），暂未实现脚本运行时", fmt,
-                 count);
+        snprintf(msg, sizeof(msg), "%s 归档包含 %u 个资源。此插件仅支持索引，无法运行剧本。", fmt, count);
         return ocha_index_only(h, msg);
     }
-    return ocha_index_only(h, "已匹配资源格式，当前插件仅支持识别与索引");
+    return ocha_index_only(h, "已识别资源格式。此插件仅支持索引。");
 }

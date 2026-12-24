@@ -5,25 +5,7 @@
 namespace ocha::unity {
 
 enum class Page { Play, Settings, Save, Load, Gallery, Viewer, Log };
-
-enum Slider { Opacity = 0, Speed, AutoSpeed, Master, Music, Sfx, Voice, SliderCount };
-
-struct Bank {
-    static constexpr int kSlotCount = 90;
-    static constexpr u32 kMagic = 0x55474132u;
-
-    u32 magic = 0;
-    u32 version = 0;
-    Bookmark latest{};
-    Bookmark quick{};
-    Bookmark slots[kSlotCount]{};
-    u8 seen[ScriptBook::kAlbumSize]{};
-    float sliders[SliderCount]{};
-    u32 toggles = 0;
-    struct Preview {
-        u32 name = 0, variant = 0;
-    } previews[kSlotCount]{};
-};
+enum class Playback { Title, Manual, Hidden, Auto, Skip };
 
 struct GridView {
     Node *item = nullptr;
@@ -52,9 +34,12 @@ struct PanelController {
     int page = 0;
     int viewIndex = 0;
     int historyTop = 0;
-    bool automatic = false;
-    bool skipping = false;
+    Playback playback = Playback::Title;
 
+    Node *start = nullptr;
+    Node *load = nullptr;
+    Node *config = nullptr;
+    Node *gallery = nullptr;
     Node *settings = nullptr;
     Node *saves = nullptr;
     Node *albumPanel = nullptr;
@@ -72,20 +57,15 @@ struct PanelController {
     Node *configBtn = nullptr;
 
     int draggingSlider = -1;
-  bool dragMoved = false;
 
-  void reset() noexcept {
-        panel = Page::Play;
-        page = viewIndex = historyTop = 0;
-        draggingSlider = -1;
-        dragMoved = false;
-        automatic = skipping = false;
-        settings = saves = albumPanel = backlog = toolbar = logItem = nullptr;
-        for (int i = 0; i < SliderCount; ++i)
-            sliders[i] = nullptr;
-        for (int i = 0; i < 5; ++i)
-            toggles[i] = nullptr;
-        autoBtn = skipBtn = saveBtn = loadBtn = qsaveBtn = qloadBtn = configBtn = nullptr;
+    bool inGame() const noexcept { return panel == Page::Play && playback != Playback::Title; }
+
+    bool advancing() const noexcept {
+        return playback == Playback::Auto || playback == Playback::Skip;
+    }
+
+    void toggle(Playback next) noexcept {
+        if (inGame()) playback = playback == next ? Playback::Manual : next;
     }
 
     void applyDefaults() noexcept {
@@ -95,17 +75,18 @@ struct PanelController {
         bank.toggles = (1u << 2) | (1u << 3);
     }
 
-    void persist(ocha_session h, const ScriptBook &book, const ScenarioPlayer &player) noexcept {
-        for (int i = 0; i < book.albumCount; ++i)
-            bank.seen[i] = player.unlocked[i];
+    void persist(ocha_session h) const noexcept {
         if (!writeSaveFile(ocha_save_dir(h), "unity", &bank, sizeof(bank)))
             ocha_notify(h, OCHA_NOTICE_MESSAGE, "无法保存进度");
     }
 
     void init(ocha_session h, const ResourceTable &res, const ScriptBook &book, SceneGraph &scene,
-              ScenarioPlayer &player, Node *title, Node *messages) noexcept {
-        reset();
-        scene.pressed = nullptr;
+              Node *messages) noexcept {
+        Node *title = start->parent;
+        title->active = 1;
+        load = scene.button(title, "OnTapLoad");
+        config = scene.button(title, "OnTapConfig");
+        gallery = scene.button(title, "OnTapGallery");
         settings = scene.child(title->parent, "Config");
         saves = scene.child(title->parent, "SaveLoad");
         albumPanel = scene.child(title->parent, "Gallery");
@@ -135,7 +116,6 @@ struct PanelController {
             sliders[i] = scene.find(kSliderNames[i]);
         for (int i = 0; i < 5; ++i)
             toggles[i] = scene.find(kToggleNames[i]);
-        bank = {};
         if (!loadSaveFile(ocha_save_dir(h), "unity", &bank, sizeof(bank)) || bank.magic != Bank::kMagic ||
             bank.version != book.checksum) {
             bank = {};
@@ -151,9 +131,6 @@ struct PanelController {
         }
         if (bank.toggles & 1u)
             ocha_notify(h, OCHA_NOTICE_FULLSCREEN, "1");
-        for (int i = 0; i < book.albumCount; ++i)
-            player.unlocked[i] = bank.seen[i];
-        scene.windowAlpha = bank.sliders[Opacity];
     }
 
     static bool validBookmark(const ScriptBook &book, Bookmark b) noexcept {
@@ -170,7 +147,21 @@ struct PanelController {
             mark->active = enabled ? 1 : 0;
     }
 
-    void show(ocha_session h, Page next, Node *root) noexcept {
+    Node *rootFor(Page target) const noexcept {
+        switch (target) {
+        case Page::Play: return playback == Playback::Title ? start->parent : toolbar;
+        case Page::Settings: return settings;
+        case Page::Log: return backlog;
+        case Page::Gallery: return albumPanel;
+        case Page::Save:
+        case Page::Load: return saves;
+        case Page::Viewer: return nullptr;
+        }
+        return nullptr;
+    }
+
+    void show(ocha_session h, Page next) noexcept {
+        Node *root = rootFor(next);
         if (!root) {
             ocha_notify(h, OCHA_NOTICE_MESSAGE, "场景缺少对应面板");
             return;
@@ -178,34 +169,29 @@ struct PanelController {
         panel = next;
         page = historyTop = 0;
         draggingSlider = -1;
-        dragMoved = false;
-        automatic = skipping = false;
+        if (advancing()) playback = Playback::Manual;
         root->active = 1;
     }
 
-    void close(ocha_session h, const ScriptBook &book, const ScenarioPlayer &player) noexcept {
+    void close(ocha_session h) noexcept {
         draggingSlider = -1;
-        dragMoved = false;
         if (panel == Page::Settings)
-            persist(h, book, player);
+            persist(h);
         panel = (panel == Page::Viewer) ? Page::Gallery : Page::Play;
     }
 
     bool resumeBookmark(ocha_session h, const ScriptBook &book, const ResourceTable &res,
-                        ScenarioPlayer &player, Bookmark b, int &atTitle, int &hidden) noexcept {
+                        ScenarioPlayer &player, Bookmark b) noexcept {
         if (!validBookmark(book, b)) {
             ocha_notify(h, OCHA_NOTICE_MESSAGE, "没有可读取的进度");
             return true;
         }
-        player.save = b;
-        if (!player.begin(book, res, true))
+        if (!player.restore(book, res, b))
             return false;
-        atTitle = 0;
-        hidden = 0;
-        automatic = skipping = false;
+        playback = Playback::Manual;
         panel = Page::Play;
-        bank.latest = player.save;
-        persist(h, book, player);
+        bank.latest = player.bookmark(book);
+        persist(h);
         return true;
     }
 
@@ -219,21 +205,14 @@ struct PanelController {
     }
 
     void updateSlider(int idx, float ex, SceneGraph &scene) noexcept {
-        if (idx < 0 || idx >= SliderCount || !sliders[idx])
-            return;
-        Node *n = sliders[idx];
-        Node *handleArea = scene.child(n, "Handle Area");
-        const float left = (handleArea && handleArea->w > 0) ? handleArea->x : n->x;
-        const float width = (handleArea && handleArea->w > 0) ? handleArea->w : n->w;
-        if (width <= 0.0f)
-            return;
-        bank.sliders[idx] = clamp01((ex - left) / width);
-        scene.windowAlpha = bank.sliders[Opacity];
+        const Node *track = sliders[idx];
+        const Node *area = scene.child(sliders[idx], "Handle Area");
+        if (area && area->w > 0) track = area;
+        bank.sliders[idx] = clamp01((ex - track->x) / track->w);
     }
 
     bool beginSliderDrag(SceneGraph &scene, ocha_event e) noexcept {
         draggingSlider = -1;
-        dragMoved = false;
         if (panel != Page::Settings)
             return false;
         for (int i = 0; i < SliderCount; ++i) {
@@ -247,16 +226,13 @@ struct PanelController {
     }
 
     bool moveSliderDrag(SceneGraph &scene, ocha_event e) noexcept {
-        if (panel != Page::Settings || draggingSlider < 0)
-            return false;
-        dragMoved = true;
+        if (draggingSlider < 0) return false;
         updateSlider(draggingSlider, e->x, scene);
         return true;
     }
 
     void endSliderDrag() noexcept {
         draggingSlider = -1;
-        dragMoved = false;
     }
 
     void drawSettings(ocha_session h, GpuRenderer &gpu, ResourceTable &res,
@@ -281,9 +257,7 @@ struct PanelController {
         scene.paintTree(h, gpu, res, settings);
     }
 
-    void handleSettings(ocha_session h, const ScriptBook &book, SceneGraph &scene,
-                        const ScenarioPlayer &player, ocha_event e, int &atTitle,
-                        int &hidden) noexcept {
+    void handleSettings(ocha_session h, SceneGraph &scene, ocha_event e) noexcept {
         if (draggingSlider >= 0) {
             updateSlider(draggingSlider, e->x, scene);
             endSliderDrag();
@@ -291,11 +265,10 @@ struct PanelController {
         }
         Node *buttons = scene.child(settings, "Buttons");
         if (SceneGraph::hit(scene.child(buttons, "Button-Back"), e, 0)) {
-            close(h, book, player);
+            close(h);
         } else if (SceneGraph::hit(scene.child(buttons, "Button-BackTitle"), e, 0)) {
-            close(h, book, player);
-            atTitle = 1;
-            hidden = 0;
+            close(h);
+            playback = Playback::Title;
         } else if (SceneGraph::hit(scene.child(buttons, "Button-DefaultAll"), e, 0)) {
             applyDefaults();
             ocha_notify(h, OCHA_NOTICE_FULLSCREEN, "0");
@@ -318,7 +291,6 @@ struct PanelController {
                 }
             }
         }
-        scene.windowAlpha = bank.sliders[Opacity];
     }
 
     static int gridLayout(const SceneGraph &scene, Node *container, const char *name,
@@ -395,8 +367,7 @@ struct PanelController {
     }
 
     bool savePanel(ocha_session h, GpuRenderer &gpu, ResourceTable &res, const ScriptBook &book,
-                   SceneGraph &scene, ScenarioPlayer &player, ocha_event e, int &atTitle,
-                   int &hidden) noexcept {
+                   SceneGraph &scene, ScenarioPlayer &player, ocha_event e) noexcept {
         GridView g{};
         const int count = gridLayout(scene, saves, "SaveLoadItem", g);
         Node *back = scene.child(saves, "ButtonBack");
@@ -412,7 +383,7 @@ struct PanelController {
                         scene.paintTree(h, gpu, res, node);
         } else {
             if (SceneGraph::hit(back, e, 0)) {
-                close(h, book, player);
+                close(h);
                 return true;
             }
             if (count && SceneGraph::hit(scene.child(g.arrows, "ShiftLeft"), e, 0)) {
@@ -441,13 +412,13 @@ struct PanelController {
                 if (!SceneGraph::hit(n, e, 0))
                     continue;
                 if (panel == Page::Load)
-                    return resumeBookmark(h, book, res, player, b, atTitle, hidden);
-                bank.slots[slot] = player.save;
+                    return resumeBookmark(h, book, res, player, b);
+                bank.slots[slot] = bank.latest;
                 const Ref *image = player.story.event ? player.story.event : player.story.background;
                 bank.previews[slot] =
                     image ? Bank::Preview{image->name, image->variant} : Bank::Preview{};
-                persist(h, book, player);
-                close(h, book, player);
+                persist(h);
+                close(h);
                 return true;
             }
             scene.paintNode(gpu, res, n, 0);
@@ -465,12 +436,12 @@ struct PanelController {
         return true;
     }
 
-    void logPanel(ocha_session h, GpuRenderer &gpu, ResourceTable &res, const ScriptBook &book,
+    void logPanel(ocha_session h, GpuRenderer &gpu, ResourceTable &res,
                   SceneGraph &scene, const ScenarioPlayer &player, ocha_event e) noexcept {
         Node *closeBtn = scene.child(backlog, "CloseButton");
         Node *list = scene.child(backlog, "ListView");
         if (e && SceneGraph::hit(closeBtn, e, 0)) {
-            close(h, book, player);
+            close(h);
             return;
         }
         if (!e) {
@@ -523,11 +494,10 @@ struct PanelController {
     }
 
     void galleryPanel(ocha_session h, GpuRenderer &gpu, ResourceTable &res, const ScriptBook &book,
-                      const SceneGraph &scene, const ScenarioPlayer &player,
-                      ocha_event e) noexcept {
+                      const SceneGraph &scene, ocha_event e) noexcept {
         Node *back = scene.child(albumPanel, "ButtonBack");
         if (e && SceneGraph::hit(back, e, 0)) {
-            close(h, book, player);
+            close(h);
             return;
         }
         if (!e) {
@@ -547,7 +517,7 @@ struct PanelController {
                 ++j;
             if (j == total)
                 groups[total++] = i;
-            else if (player.unlocked[i] && !player.unlocked[groups[j]])
+            else if (bank.seen[i] && !bank.seen[groups[j]])
                 groups[j] = i;
         }
         Node *list = scene.child(cg, "CategoryButtons");
@@ -575,7 +545,7 @@ struct PanelController {
             placeCell(g, i);
             Node *n = g.item;
             if (e && SceneGraph::hit(n, e, 0)) {
-                if (player.unlocked[idx]) {
+                if (bank.seen[idx]) {
                     panel = Page::Viewer;
                     viewIndex = idx;
                 } else {
@@ -585,7 +555,7 @@ struct PanelController {
             }
             if (!e) {
                 scene.paintNode(gpu, res, n, 0);
-                if (player.unlocked[idx])
+                if (bank.seen[idx])
                     res.drawImage(gpu, book.album[idx].picture, n->x, n->y, n->w, n->h);
             }
         }
@@ -593,8 +563,8 @@ struct PanelController {
 
     void drawToolbar(ocha_session h, GpuRenderer &gpu, ResourceTable &res,
                      const SceneGraph &scene) const noexcept {
-        setCheckmark(scene, autoBtn, automatic);
-        setCheckmark(scene, skipBtn, skipping);
+        setCheckmark(scene, autoBtn, playback == Playback::Auto);
+        setCheckmark(scene, skipBtn, playback == Playback::Skip);
         scene.paintTree(h, gpu, res, toolbar);
     }
 };

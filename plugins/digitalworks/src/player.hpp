@@ -152,21 +152,16 @@ struct Machine {
         return false;
     }
     bool restore(const Script &s, const string &, const Bookmark &saved) {
-        if (!saved.page || saved.page > s.rows.size() || saved.count > saved.answers.size())
+        if (!saved.valid(s.rows.size()))
             return false;
         script = &s;
-        while (mark.page < saved.page) {
-            if (!choices.empty() && mark.count >= saved.count)
-                return false;
-            if (!step(choices.empty() ? -1 : int(saved.answers[mark.count])))
-                return false;
-        }
-        return saved.count == mark.count;
+        return saved.replayChoices(*this);
     }
 };
 struct Runtime : Reader<Machine, Script> {
     Runtime() : Reader("digitalworks") {}
     bool locate(ocha_session env, Entry &script) {
+        const string path = ocha_data_dir(env);
         auto pac = path + "/" + entry;
         auto n = fileSize(pac);
         if (lower(entry).ends_with(".bin")) {
@@ -206,19 +201,14 @@ struct Runtime : Reader<Machine, Script> {
         return script.size != 0;
     }
     int onParse(ocha_session env) {
-        stop();
-        path = ocha_data_dir(env);
-        entry = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(entry.c_str()))
+        if (!beginParse(env, entry))
             return OCHA_API_ERROR;
         Entry script{};
         if (!locate(env, script))
             return ocha_index_only(env, "需要 PPAC 同名 HED 与唯一 TAK.BIN");
         if (!arc.parse(script.read()))
             return ocha_index_only(env, "TAK 指令、文本边界或跳转目标不支持");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "Digital Works TAK");
-        return OCHA_READY;
+        return ready(env, "Digital Works TAK");
     }
 };
 } // namespace digitalworks

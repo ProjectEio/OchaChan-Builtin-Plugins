@@ -25,28 +25,19 @@ struct UnityPlugin {
     Project project{};
     ResourceTable resources{};
     ScriptBook book{};
-    ScenarioPlayer player{};
     SceneGraph scene{};
     PanelController panels{};
+    ScenarioPlayer player{panels.bank};
 
-    Node *title = nullptr;
-    Node *start = nullptr;
-    Node *load = nullptr;
-    Node *config = nullptr;
-    Node *gallery = nullptr;
     Node *messages = nullptr;
     Node *choice = nullptr;
     Node *choiceText = nullptr;
     float stride = 0.0f;
-    int atTitle = 0;
-    int hidden = 0;
 
     void reset() noexcept {
-        title = start = load = config = gallery = messages = choice = choiceText = nullptr;
+        messages = choice = choiceText = nullptr;
         stride = 0.0f;
-        atTitle = 0;
-        hidden = 0;
-        panels.reset();
+        panels = {};
         scene.reset();
         player.reset();
         book.reset();
@@ -79,13 +70,10 @@ struct UnityPlugin {
         if (!resources.load(arena, files, project) ||
             !book.load(arena, files, project, resources, lzma, h) || !scene.load(arena, resources))
             return false;
-        start = scene.button(nullptr, "OnTapStart");
-        if (!start || !start->parent)
+        panels.start = scene.button(nullptr, "OnTapStart");
+        if (!panels.start || !panels.start->parent || !panels.start->parent->image ||
+            !panels.start->image)
             return false;
-        title = start->parent;
-        load = scene.button(title, "OnTapLoad");
-        config = scene.button(title, "OnTapConfig");
-        gallery = scene.button(title, "OnTapGallery");
         messages = scene.find("MessageWindowManager");
         choice = scene.find("SelectionItem");
         choiceText = scene.child(choice, "Label");
@@ -99,7 +87,7 @@ struct UnityPlugin {
             }
         }
         Node *text = messageText(windowRoot("MessageWindow"));
-        if (!title->image || !start->image || !text || !text->graphic)
+        if (!text || !text->graphic)
             return false;
         if (!choice || !choiceText || !choiceText->graphic) {
             for (int i = 0; i < book.rowCount; ++i)
@@ -137,23 +125,20 @@ struct UnityPlugin {
         return OCHA_READY;
     }
 
-    void syncAudioSettings() noexcept {
+    void applySettings() noexcept {
+        scene.windowAlpha = panels.bank.sliders[Opacity];
         audio.setVolumes(panels.bank.sliders[Master], panels.bank.sliders[Music],
                          panels.bank.sliders[Sfx], panels.bank.sliders[Voice]);
-        player.stopOnNextVoice = (panels.bank.toggles & (1u << 3)) != 0;
     }
 
     int onStart(ocha_session h, ocha_event) noexcept {
-        if (!title || !start || !messages)
-            return -1;
+        if (!panels.start) return -1;
         ocha::runtime::readerInputs(h);
-        title->active = 1;
         SceneGraph::useFont(h, resources, messageText(windowRoot("MessageWindow")));
-        atTitle = 1;
-        panels.init(h, resources, book, scene, player, title, messages);
+        panels.init(h, resources, book, scene, messages);
         player.audio = &audio;
         player.host = h;
-        syncAudioSettings();
+        applySettings();
         if (const AudioRef *titleBgm = resources.lookupAudio("bgm01"))
             audio.playBgm(h, keyHash("bgm01"), titleBgm, 1.0f);
         if (ocha_window(h))
@@ -168,6 +153,7 @@ struct UnityPlugin {
         if (!gpu.beginFrame())
             return;
         resources.cache.beginFrame();
+        Node *title = panels.start->parent;
 
         if (panels.panel != Page::Play) {
             ocha_notify(h, OCHA_NOTICE_MODAL, "1");
@@ -177,13 +163,13 @@ struct UnityPlugin {
                 break;
             case Page::Save:
             case Page::Load:
-                panels.savePanel(h, gpu, resources, book, scene, player, nullptr, atTitle, hidden);
+                panels.savePanel(h, gpu, resources, book, scene, player, nullptr);
                 break;
             case Page::Log:
-                panels.logPanel(h, gpu, resources, book, scene, player, nullptr);
+                panels.logPanel(h, gpu, resources, scene, player, nullptr);
                 break;
             case Page::Gallery:
-                panels.galleryPanel(h, gpu, resources, book, scene, player, nullptr);
+                panels.galleryPanel(h, gpu, resources, book, scene, nullptr);
                 break;
             case Page::Viewer:
                 resources.drawImage(gpu, book.album[panels.viewIndex].picture, title->x, title->y,
@@ -196,7 +182,7 @@ struct UnityPlugin {
             gpu.endFrame();
             return;
         }
-        if (atTitle) {
+        if (panels.playback == Playback::Title) {
             scene.paintTree(h, gpu, resources, title);
             resources.cache.evictUnused(gpu);
             gpu.endFrame();
@@ -240,10 +226,10 @@ struct UnityPlugin {
             gpu.drawColorRect(title->x, title->y, title->w, title->h,
                               player.anim.screenFade.overlayArgb());
         }
-        const bool showWaitIcon =
-            !hidden && !player.story.choices && currentWindow() && player.story.line;
-        ocha_request_frames(h, player.anim.active() || showWaitIcon);
-        if (!hidden) {
+        const bool visible = panels.playback != Playback::Hidden;
+        Node *root = visible && !player.story.choices ? currentWindow() : nullptr;
+        ocha_request_frames(h, player.anim.active() || root);
+        if (visible) {
             if (player.story.choices) {
                 for (int i = 0; i < player.story.choices; ++i) {
                     scene.paintNode(gpu, resources, choice, i * stride);
@@ -251,15 +237,15 @@ struct UnityPlugin {
                                           i * stride);
                 }
             } else {
-                if (panels.automatic || panels.skipping) {
+                if (panels.advancing()) {
                     char time[16]{};
                     const u32 ms =
-                        panels.skipping
+                        panels.playback == Playback::Skip
                             ? 80u
                             : static_cast<u32>(4500.0f - panels.bank.sliders[AutoSpeed] * 3800.0f);
                     ocha_notify(h, OCHA_NOTICE_TIMER, formatUint(ms, time + sizeof(time)));
                 }
-                if (Node *root = currentWindow(); root && player.story.line) {
+                if (root) {
                     scene.paintNode(gpu, resources,
                                     scene.child(scene.child(root, "MessageWindowCanvas"), "Image"),
                                     0);
@@ -284,14 +270,8 @@ struct UnityPlugin {
     }
 
     enum { Gallery = OCHA_ACT_USER, SliderBase = 110, ToggleBase = 120, ChoiceBase = 130 };
-    int lastPage = -1, lastChoice = -1;
 
     void publishPanel(ocha_session h) noexcept {
-        const int page = int(panels.panel) * 4 + atTitle * 2 + hidden;
-        const int pc = player.story.choices ? player.story.pc : -1;
-        if (panels.panel != Page::Settings && lastPage == page && lastChoice == pc) return;
-        lastPage = page;
-        lastChoice = pc;
         if (panels.panel == Page::Settings) {
             static const char *const labels[] = {"窗口不透明度", "文字速度", "自动播放速度",
                                                  "主音量", "音乐", "音效", "语音"};
@@ -310,21 +290,21 @@ struct UnityPlugin {
             ocha_ui(h, controls, count);
         } else if (panels.panel != Page::Play) {
             ocha_ui(h, {ocha_button(OCHA_ACT_BACK, "返回")});
-        } else if (atTitle) {
+        } else if (panels.playback == Playback::Title) {
             OchaControl controls[4];
             unsigned count = 0;
             controls[count++] = ocha_button(OCHA_ACT_CONFIRM, "开始游戏");
-            if (load) controls[count++] = ocha_button(OCHA_ACT_LOAD, "读取存档");
-            if (config) controls[count++] = ocha_button(OCHA_ACT_CONFIG, "设置");
-            if (gallery) controls[count++] = ocha_button(Gallery, "鉴赏");
+            if (panels.load) controls[count++] = ocha_button(OCHA_ACT_LOAD, "读取存档");
+            if (panels.config) controls[count++] = ocha_button(OCHA_ACT_CONFIG, "设置");
+            if (panels.gallery) controls[count++] = ocha_button(Gallery, "鉴赏");
             ocha_ui(h, controls, count);
-        } else if (hidden) {
+        } else if (panels.playback == Playback::Hidden) {
             ocha_ui(h, {ocha_button(OCHA_ACT_HIDE_UI, "显示界面")});
         } else if (player.story.choices) {
             OchaControl choices[OCHA_MAX_CONTROLS];
             unsigned n = 0;
             for (int i = 0; i < player.story.choices && n < OCHA_MAX_CONTROLS; ++i) {
-                auto *text = book.rows[pc + i].text;
+                auto *text = book.rows[player.story.pc + i].text;
                 if (text && *text) choices[n++] = ocha_button(ChoiceBase + i, text);
             }
             ocha_ui(h, choices, n);
@@ -341,8 +321,7 @@ struct UnityPlugin {
         if (panels.panel != Page::Settings) return 0;
         if (e->action >= SliderBase && e->action < SliderBase + int(SliderCount)) {
             panels.bank.sliders[e->action - SliderBase] = float(e->value) / 100;
-            scene.windowAlpha = panels.bank.sliders[Opacity];
-            syncAudioSettings();
+            applySettings();
         } else if (e->action >= ToggleBase && e->action < ToggleBase + 3) {
             const auto mask = 1u << (e->action - ToggleBase);
             if (e->value) panels.bank.toggles |= mask;
@@ -354,104 +333,75 @@ struct UnityPlugin {
 
     int handleAction(ocha_session h, int action) noexcept {
         if (action >= ChoiceBase && action - ChoiceBase < player.story.choices &&
-            panels.panel == Page::Play && !atTitle && !hidden) {
+            panels.inGame() && panels.playback != Playback::Hidden) {
             if (!player.choose(book, resources, action - ChoiceBase)) return -1;
             return finishStep(h);
         }
         switch (action) {
         case Gallery:
-            if (atTitle && gallery) panels.show(h, Page::Gallery, panels.albumPanel);
-            return 0;
+            if (panels.playback == Playback::Title && panels.gallery)
+                panels.show(h, Page::Gallery);
+            break;
         case OCHA_ACT_BACK:
-            panels.close(h, book, player);
-            return 0;
+            panels.close(h);
+            break;
         case OCHA_ACT_HIDE_UI:
-            if (panels.panel == Page::Play && !atTitle) {
-                hidden = !hidden;
-                panels.automatic = panels.skipping = false;
-            }
-            return 0;
+            panels.toggle(Playback::Hidden);
+            break;
         case OCHA_ACT_AUTO:
-            if (panels.panel == Page::Play && !atTitle) {
-                panels.automatic = !panels.automatic;
-                panels.skipping = false;
-            }
-            return 0;
+            panels.toggle(Playback::Auto);
+            break;
         case OCHA_ACT_SKIP:
-            if (panels.panel == Page::Play && !atTitle) {
-                panels.skipping = !panels.skipping;
-                panels.automatic = false;
-            }
-            return 0;
+            panels.toggle(Playback::Skip);
+            break;
         case OCHA_ACT_LOG:
-            if (panels.panel == Page::Play && !atTitle)
-                panels.show(h, Page::Log, panels.backlog);
-            return 0;
+            if (panels.inGame()) panels.show(h, Page::Log);
+            break;
         case OCHA_ACT_SAVE:
-            if (panels.panel == Page::Play && !atTitle)
-                panels.show(h, Page::Save, panels.saves);
-            return 0;
+            if (panels.inGame()) panels.show(h, Page::Save);
+            break;
         case OCHA_ACT_LOAD:
-            panels.show(h, Page::Load, panels.saves);
-            return 0;
+            panels.show(h, Page::Load);
+            break;
         case OCHA_ACT_QSAVE:
-            if (panels.panel == Page::Play && !atTitle) {
-                panels.bank.quick = player.save;
-                panels.persist(h, book, player);
-                ocha_notify(h, OCHA_NOTICE_MESSAGE, "已快速保存");
-            }
-            return 0;
+            if (!panels.inGame()) return 0;
+            panels.bank.quick = panels.bank.latest;
+            panels.persist(h);
+            ocha_notify(h, OCHA_NOTICE_MESSAGE, "已快速保存");
+            break;
         case OCHA_ACT_QLOAD:
-            if (panels.panel == Page::Play && !atTitle)
-                return panels.resumeBookmark(h, book, resources, player, panels.bank.quick, atTitle,
-                                             hidden)
-                           ? 0
-                           : -1;
-            return 0;
+            if (!panels.inGame()) return 0;
+            return panels.resumeBookmark(h, book, resources, player, panels.bank.quick) ? 0 : -1;
         case OCHA_ACT_CONFIG:
-            panels.show(h, Page::Settings, panels.settings);
-            return 0;
+            panels.show(h, Page::Settings);
+            break;
         case OCHA_ACT_CONFIRM:
-            if (atTitle && panels.panel == Page::Play) {
-                if (!player.begin(book, resources, false))
-                    return -1;
-                atTitle = 0;
+            if (panels.panel != Page::Play) return 0;
+            if (panels.playback == Playback::Title) {
+                if (!player.begin(book, resources)) return -1;
+                panels.playback = Playback::Manual;
                 return finishStep(h);
             }
-            if (panels.panel == Page::Play && !player.story.choices) {
-                if (hidden) {
-                    hidden = 0;
-                    return 0;
-                }
-                if (panels.automatic || panels.skipping) {
-                    panels.automatic = panels.skipping = false;
-                    return 0;
-                }
-                if (!player.advance(book, resources))
-                    return -1;
-                return finishStep(h);
+            if (player.story.choices) return 0;
+            if (panels.playback != Playback::Manual) {
+                panels.playback = Playback::Manual;
+                return 0;
             }
-            return 0;
-        default:
-            return 0;
+            return player.advance(book, resources) ? finishStep(h) : -1;
         }
+        return 0;
     }
 
     int finishStep(ocha_session h) noexcept {
         if (player.story.ended) {
-            atTitle = 1;
-            panels.automatic = panels.skipping = false;
+            panels.playback = Playback::Title;
             return 0;
         }
-        if (player.story.choices) {
-            panels.automatic = false;
-            if (panels.bank.toggles & 4u)
-                panels.skipping = false;
-        }
-        player.save.version = book.checksum;
-        player.save.line = player.story.pc;
-        panels.bank.latest = player.save;
-        panels.persist(h, book, player);
+        if (player.story.choices &&
+            (panels.playback == Playback::Auto || (panels.bank.toggles & 4u)))
+            panels.playback = Playback::Manual;
+        panels.bank.latest = player.bookmark(book);
+        panels.persist(h);
         return 0;
     }
 
@@ -471,10 +421,9 @@ struct UnityPlugin {
     int onFrame(ocha_session h, ocha_event e) noexcept {
         publishPanel(h);
         player.anim.step(e->dt);
-        if (!atTitle && panels.panel == Page::Play && !hidden && !player.story.choices &&
-            player.story.line)
+        if (panels.inGame() && panels.playback != Playback::Hidden &&
+            !player.story.choices && player.story.line)
             player.anim.stepIcon(e->dt);
-        syncAudioSettings();
         draw(h);
         return 0;
     }
@@ -487,23 +436,16 @@ struct UnityPlugin {
         return 0;
     }
     int onStop(ocha_session h, ocha_event) noexcept {
-        panels.persist(h, book, player);
+        panels.persist(h);
         return 0;
     }
     int onDown(ocha_session, ocha_event e) noexcept {
         if (panels.beginSliderDrag(scene, e)) {
-            syncAudioSettings();
+            applySettings();
             return 0;
         }
-        Node *target = panels.panel == Page::Settings   ? panels.settings
-                       : panels.panel == Page::Log      ? panels.backlog
-                       : panels.panel == Page::Gallery  ? panels.albumPanel
-                       : (panels.panel == Page::Save || panels.panel == Page::Load)
-                           ? panels.saves
-                       : atTitle ? title
-                                 : panels.toolbar;
-        scene.pressed = scene.findPressed(target, e);
-        if (!scene.pressed && panels.panel == Page::Play && !atTitle)
+        scene.pressed = scene.findPressed(panels.rootFor(panels.panel), e);
+        if (!scene.pressed && panels.inGame())
             scene.pressed = scene.findPressed(currentWindow(), e);
         return 0;
     }
@@ -514,7 +456,7 @@ struct UnityPlugin {
     }
     int onInput(ocha_session h, ocha_event e) noexcept {
         if (e->phase == OCHA_PHASE_MOVE) {
-            if (panels.moveSliderDrag(scene, e)) syncAudioSettings();
+            if (panels.moveSliderDrag(scene, e)) applySettings();
             return 0;
         }
         scene.pressed = nullptr;
@@ -522,116 +464,69 @@ struct UnityPlugin {
     }
     int onBack(ocha_session h, ocha_event) noexcept {
         scene.pressed = nullptr;
-        panels.close(h, book, player);
+        panels.close(h);
         return 0;
     }
     int onTimer(ocha_session h, ocha_event) noexcept {
         scene.pressed = nullptr;
-        if (panels.panel != Page::Play || atTitle || hidden || player.story.choices ||
-            (!panels.automatic && !panels.skipping))
-            return 0;
-        if (!player.advance(book, resources))
-            return -1;
-        return finishStep(h);
+        if (!panels.advancing() || player.story.choices) return 0;
+        return player.advance(book, resources) ? finishStep(h) : -1;
     }
+
+    int tappedAction(ocha_event e) const noexcept {
+        auto hit = [e](Node *node) { return SceneGraph::hit(node, e, 0); };
+        if (panels.playback == Playback::Title) {
+            if (hit(panels.config)) return OCHA_ACT_CONFIG;
+            if (hit(panels.gallery)) return Gallery;
+            if (hit(panels.load)) return OCHA_ACT_LOAD;
+            return hit(panels.start) ? OCHA_ACT_CONFIRM : OCHA_ACT_NONE;
+        }
+        if (panels.playback == Playback::Hidden) return OCHA_ACT_HIDE_UI;
+        if (player.story.choices) {
+            for (int i = 0; i < player.story.choices; ++i)
+                if (SceneGraph::hit(choice, e, stride * i)) return ChoiceBase + i;
+            return OCHA_ACT_NONE;
+        }
+        Node *root = currentWindow();
+        if (hit(scene.child(root, "CloseButton"))) return OCHA_ACT_HIDE_UI;
+        if (hit(scene.child(root, "BackLogButton"))) return OCHA_ACT_LOG;
+        if (hit(PanelController::toggleGraphic(scene, panels.skipBtn))) return OCHA_ACT_SKIP;
+        if (hit(PanelController::toggleGraphic(scene, panels.autoBtn))) return OCHA_ACT_AUTO;
+        if (hit(panels.saveBtn)) return OCHA_ACT_SAVE;
+        if (hit(panels.loadBtn)) return OCHA_ACT_LOAD;
+        if (hit(panels.qsaveBtn)) return OCHA_ACT_QSAVE;
+        if (hit(panels.qloadBtn)) return OCHA_ACT_QLOAD;
+        if (hit(panels.configBtn)) return OCHA_ACT_CONFIG;
+        return OCHA_ACT_CONFIRM;
+    }
+
     int onTouch(ocha_session h, ocha_event e) noexcept {
         scene.pressed = nullptr;
-        const bool wasDraggingSlider = panels.draggingSlider >= 0;
-        if (!wasDraggingSlider) {
+        if (panels.draggingSlider < 0) {
             if (const AudioRef *click = resources.lookupAudio("mouse_click_1"))
                 audio.playSfx(h, click, false, 0.7f);
         }
-        if (panels.panel == Page::Settings) {
-            panels.handleSettings(h, book, scene, player, e, atTitle, hidden);
-            syncAudioSettings();
-            return 0;
+        switch (panels.panel) {
+        case Page::Play:
+            return handleAction(h, tappedAction(e));
+        case Page::Settings:
+            panels.handleSettings(h, scene, e);
+            applySettings();
+            break;
+        case Page::Gallery:
+            panels.galleryPanel(h, gpu, resources, book, scene, e);
+            break;
+        case Page::Viewer:
+            panels.close(h);
+            break;
+        case Page::Save:
+        case Page::Load:
+            return panels.savePanel(h, gpu, resources, book, scene, player, e) ? 0 : -1;
+        case Page::Log:
+            panels.logPanel(h, gpu, resources, scene, player, e);
+            break;
         }
-        if (panels.panel == Page::Gallery) {
-            panels.galleryPanel(h, gpu, resources, book, scene, player, e);
-            return 0;
-        }
-        if (panels.panel == Page::Viewer) {
-            panels.close(h, book, player);
-            return 0;
-        }
-        if (panels.panel == Page::Save || panels.panel == Page::Load)
-            return panels.savePanel(h, gpu, resources, book, scene, player, e, atTitle, hidden) ? 0
-                                                                                                : -1;
-        if (panels.panel == Page::Log) {
-            panels.logPanel(h, gpu, resources, book, scene, player, e);
-            return 0;
-        }
-
-        if (atTitle) {
-            if (SceneGraph::hit(config, e, 0)) {
-                panels.show(h, Page::Settings, panels.settings);
-                return 0;
-            }
-            if (SceneGraph::hit(gallery, e, 0)) {
-                panels.show(h, Page::Gallery, panels.albumPanel);
-                return 0;
-            }
-            if (SceneGraph::hit(load, e, 0)) {
-                panels.show(h, Page::Load, panels.saves);
-                return 0;
-            }
-            if (!SceneGraph::hit(start, e, 0))
-                return 0;
-            if (!player.begin(book, resources, false))
-                return -1;
-            atTitle = 0;
-        } else if (hidden) {
-            hidden = 0;
-            return 0;
-        } else if (player.story.choices) {
-            int i = 0;
-            while (i < player.story.choices && !SceneGraph::hit(choice, e, stride * i))
-                ++i;
-            if (i == player.story.choices)
-                return 0;
-            if (!player.choose(book, resources, i))
-                return -1;
-        } else if (SceneGraph::hit(scene.child(currentWindow(), "CloseButton"), e, 0)) {
-            hidden = 1;
-            panels.skipping = panels.automatic = false;
-            return 0;
-        } else if (SceneGraph::hit(scene.child(currentWindow(), "BackLogButton"), e, 0)) {
-            panels.show(h, Page::Log, panels.backlog);
-            return 0;
-        } else if (SceneGraph::hit(PanelController::toggleGraphic(scene, panels.skipBtn), e, 0)) {
-            panels.skipping = !panels.skipping;
-            panels.automatic = false;
-            return 0;
-        } else if (SceneGraph::hit(PanelController::toggleGraphic(scene, panels.autoBtn), e, 0)) {
-            panels.automatic = !panels.automatic;
-            panels.skipping = false;
-            return 0;
-        } else if (SceneGraph::hit(panels.saveBtn, e, 0)) {
-            panels.show(h, Page::Save, panels.saves);
-            return 0;
-        } else if (SceneGraph::hit(panels.loadBtn, e, 0)) {
-            panels.show(h, Page::Load, panels.saves);
-            return 0;
-        } else if (SceneGraph::hit(panels.qsaveBtn, e, 0)) {
-            panels.bank.quick = player.save;
-            panels.persist(h, book, player);
-            ocha_notify(h, OCHA_NOTICE_MESSAGE, "已快速保存");
-            return 0;
-        } else if (SceneGraph::hit(panels.qloadBtn, e, 0)) {
-            return panels.resumeBookmark(h, book, resources, player, panels.bank.quick, atTitle,
-                                         hidden)
-                       ? 0
-                       : -1;
-        } else if (SceneGraph::hit(panels.configBtn, e, 0)) {
-            panels.show(h, Page::Settings, panels.settings);
-            return 0;
-        } else if (panels.automatic || panels.skipping) {
-            panels.automatic = panels.skipping = false;
-            return 0;
-        } else if (!player.advance(book, resources)) {
-            return -1;
-        }
-        return finishStep(h);
+        return 0;
     }
 };
 

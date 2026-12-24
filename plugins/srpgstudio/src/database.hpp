@@ -411,12 +411,12 @@ struct Database {
         return true;
     }
     void choices(Cursor c) {
-        unsigned candidates = 0;
+        unsigned attempts = 0;
         bool conflict = false;
         for (auto p = c.p + 8; c.end - p >= 52; ++p) {
             if (!*p || le(p) > 256 || le(p + 4))
                 continue;
-            if (++candidates > 65536)
+            if (++attempts > 65536)
                 return;
             if (terrain.empty() && le(p + 8) > 0 && le(p + 8) <= 256 && le(p + 16) > 0 &&
                 le(p + 16) <= 1024) {
@@ -602,13 +602,13 @@ struct Database {
         u32 total = 0;
         // Variable-size event and unit lists separate the editor map records.
         // Require the entire ordered list, unique IDs and valid title strings.
-        unsigned candidates = 0;
+        unsigned attempts = 0;
         for (u32 i = 0; i < count; ++i) {
             bool found = false;
             while (cur.end - cur.p >= 108) {
                 if (le(cur.p) <= 65535 && le(cur.p + 4) > 0 && le(cur.p + 4) <= 512 &&
                     le(cur.p + 8) > 0 && le(cur.p + 8) <= 512) {
-                    if (++candidates > 16384)
+                    if (++attempts > 16384)
                         return false;
                     auto next = cur;
                     MapInfo m{};
@@ -652,30 +652,30 @@ struct Database {
             maps.clear();
         else
             choices({first, end});
-        unsigned candidates = 0;
+        unsigned attempts = 0;
         for (auto p = first + config.sectionOffset; end - p >= 32; ++p) {
             if (!*p || le(p) > 4096 || le(p + 4) != 0)
                 continue;
-            if (++candidates > 32768)
+            if (++attempts > 32768)
                 return;
             if (!menusReady && le(p + 8) <= 3 && le(p + 16) == 0) {
-                Database candidate;
-                if (candidate.commands({p, end})) {
-                    menus = std::move(candidate.menus);
+                Database parsed;
+                if (parsed.commands({p, end})) {
+                    menus = std::move(parsed.menus);
                     menusReady = true;
                 }
             }
             if (styles.empty()) {
-                Database candidate;
-                if (candidate.ui({p, end})) {
-                    styles = std::move(candidate.styles);
-                    aliases = std::move(candidate.aliases);
+                Database parsed;
+                if (parsed.ui({p, end})) {
+                    styles = std::move(parsed.styles);
+                    aliases = std::move(parsed.aliases);
                 }
             }
             if (labels.empty() && le(p + 8) >= 4 && le(p + 8) <= 1024) {
-                Database candidate;
-                if (candidate.dictionary({p, end}) && candidate.labels.size() > 1)
-                    labels = std::move(candidate.labels);
+                Database parsed;
+                if (parsed.dictionary({p, end}) && parsed.labels.size() > 1)
+                    labels = std::move(parsed.labels);
             }
             if (menusReady && !styles.empty() && !labels.empty())
                 break;

@@ -9,6 +9,7 @@
 namespace ocha::media {
 
 struct Player {
+    static constexpr auto library = "ocha_media";
     runtime::Builtin lib;
     runtime::Output out;
     decltype(&ocha_media_open) open = nullptr;
@@ -49,7 +50,7 @@ struct Player {
         auto size = runtime::seekOffset(f, 0, SEEK_END) ? runtime::tellOffset(f) : 0;
         fclose(f);
         if (n < 16 || !validate(header, size) || !standalone(env)) return ocha_index_game(env);
-        if (!ocha_lib_path(env, "libocha_media.so")) return ocha_index_only(env, "缺少媒体解码库");
+        if (!ocha_lib_path(env, library)) return ocha_index_only(env, "缺少媒体解码库");
         format = demux;
         ocha_set(env, OCHA_FIELD_RUNTIME, "FFmpeg");
         ocha_set(env, OCHA_FIELD_METADATA, "media/1");
@@ -93,7 +94,7 @@ struct Player {
         return 0;
     }
     int onStart(ocha_session env, ocha_event) {
-        if (!lib.open(env, "libocha_media.so") ||
+        if (!lib.open(env, library) ||
             !lib.bind(open, "ocha_media_open") || !lib.bind(close, "ocha_media_close") ||
             !lib.bind(next, "ocha_media_next") || !restart()) return -1;
         if (!out.attach(env, ocha_window(env), false)) return -1;

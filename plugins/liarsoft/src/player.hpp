@@ -189,26 +189,18 @@ struct Machine {
         return false;
     }
     bool restore(const Gsc &file, const string &, const Bookmark &saved) {
-        if (!saved.page || saved.page > file.code.size() || saved.count > saved.answers.size())
+        if (!saved.valid(file.code.size()))
             return false;
         book = &file;
-        while (mark.page < saved.page) {
-            if (!choices.empty() && mark.count >= saved.count)
-                return false;
-            if (!step(choices.empty() ? -1 : int(saved.answers[mark.count])))
-                return false;
-        }
-        return mark.count == saved.count;
+        return saved.replayChoices(*this);
     }
 };
 struct Runtime : Reader<Machine, Gsc> {
     Runtime() : Reader("liarsoft") {}
     int onParse(ocha_session env) {
-        stop();
-        entry = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(entry.c_str()))
+        if (!beginParse(env, entry))
             return OCHA_API_ERROR;
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         auto folder = entry.substr(0, entry.rfind('/') + 1);
         bool loose = lower(entry).ends_with(".gsc");
         auto list = ocha_list_files(env, loose ? ".gsc" : ".xfl");
@@ -248,9 +240,7 @@ struct Runtime : Reader<Machine, Gsc> {
         Machine check;
         if (!check.restore(arc, entry, Bookmark{1}))
             return ocha_index_only(env, "GSC 未到达交互");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "Liar-soft GSC");
-        return OCHA_READY;
+        return ready(env, "Liar-soft GSC");
     }
 };
 } // namespace liarsoft

@@ -334,13 +334,13 @@ static class UnityCalls
                 args.Count >= 5 && args[2] is Immediate slot && args[3] is TypeAnalysisContext { IsInterface: true } iface &&
                 OperandType(args[4]) == iface)
             {
-                var candidates = iface.Methods.Where(m => m.Definition?.slot == slot.Value && m.IsVoid &&
+                var matches = iface.Methods.Where(m => m.Definition?.slot == slot.Value && m.IsVoid &&
                     !m.IsStatic && m.Parameters.Count == 0).ToArray();
-                if (candidates.Length != 1) continue;
+                if (matches.Length != 1) continue;
                 var receiver = args[4];
                 ins.OpCode = OpCode.CallVoid;
-                ins.SetOperands(candidates[0], receiver);
-                changes.Add($"interface slot {slot.Value} -> {candidates[0].FullName}");
+                ins.SetOperands(matches[0], receiver);
+                changes.Add($"interface slot {slot.Value} -> {matches[0].FullName}");
                 continue;
             }
             if (!context.AppContext.MethodsByAddress.TryGetValue(address.UnsignedValue, out var methods))
@@ -370,11 +370,11 @@ static class UnityCalls
             else if (ins.OpCode == OpCode.Call && args.Count >= 3 && OperandType(args[1]) is { } result &&
                      OperandType(args[2]) is { } source && methods.Count < 64)
             {
-                var candidates = methods.Where(m => m.Name is "op_Implicit" or "op_Explicit" && m.IsStatic &&
+                var matches = methods.Where(m => m.Name is "op_Implicit" or "op_Explicit" && m.IsStatic &&
                     m.Parameters.Count == 1 && m.Parameters[0].ParameterType == source &&
                     m.ReturnType == result).Take(2).ToArray();
-                if (candidates.Length != 1) continue;
-                ins.SetOperand(0, candidates[0]);
+                if (matches.Length != 1) continue;
+                ins.SetOperand(0, matches[0]);
                 changes.Add($"conversion {source.FullName} -> {result.FullName}");
             }
         }

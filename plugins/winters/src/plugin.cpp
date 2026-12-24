@@ -6,6 +6,7 @@ constexpr ModuleSpec spec{
     "Winters",
     {
         ocha_create_detector("scr.ifp", ocha_signature("IAGS_IFP_01"), ocha_preview()),
+        ocha_create_detector("script.dat", ocha_signature("CAPYBARA DAT 001"), ocha_preview()),
         ocha_create_detector(".ifp", ocha_signature("IAGS_IFP_01"), ocha_preview()),
     }};
 

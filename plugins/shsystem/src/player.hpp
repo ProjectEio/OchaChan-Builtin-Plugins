@@ -168,24 +168,20 @@ struct Machine {
         return false;
     }
     bool restore(const Scenario &arc, const string &, const Bookmark &saved) {
-        if (saved.count || !saved.page || saved.page > 50000)
+        if (!saved.valid(50000, 0))
             return false;
         story = &arc;
         pc = arc.start;
-        while (mark.page < saved.page)
-            if (!step())
-                return false;
-        return true;
+        return saved.replayLinear(*this);
     }
 };
 struct Runtime : Reader<Machine, Scenario> {
     Runtime() : Reader("shsystem") {}
     int onParse(ocha_session env) {
-        stop();
-        string input = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(input.c_str()))
+        string input;
+        if (!beginParse(env, input))
             return OCHA_API_ERROR;
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         auto full = path + "/" + input;
         if (lower(input).ends_with(".hst")) {
             registerLooseAsset(arc, input, full);
@@ -211,9 +207,7 @@ struct Runtime : Reader<Machine, Scenario> {
         Machine check;
         if (!check.restore(arc, entry, Bookmark{1}))
             return ocha_index_only(env, "HST 没有对话等待");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "SH System HST");
-        return OCHA_READY;
+        return ready(env, "SH System HST");
     }
 };
 } // namespace shsystem

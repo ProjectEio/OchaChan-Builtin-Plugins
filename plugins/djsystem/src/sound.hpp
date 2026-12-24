@@ -2,10 +2,7 @@
 #include "player.hpp"
 #include <atomic>
 #include <mutex>
-#ifdef __ANDROID__
-#include <aaudio/AAudio.h>
-#include <pthread.h>
-#endif
+#include "runtime/stereo.hpp"
 #define MINIMP3_ONLY_MP3
 #define MINIMP3_NO_SIMD
 #define MINIMP3_IMPLEMENTATION
@@ -22,6 +19,7 @@ struct Track {
     double position = 0;
     bool ended = false;
     void rewind() {
+        ended = false;
         position = 0;
         offset = clip.start;
         base = available = 0;
@@ -104,61 +102,17 @@ struct Mixer {
     mutex lock;
     map<int, unique_ptr<Track>> tracks;
     array<float, 3> volume{.45f, 1.f, .7f};
-    atomic<bool> closed{false}, paused{false}, failed{false};
-#ifdef __ANDROID__
-    AAudioStream *device = nullptr;
-    pthread_t thread{};
-    bool running = false;
-    static void *write(void *raw) {
-        auto &m = *static_cast<Mixer *>(raw);
-        while (!m.closed) {
-            float out[1920]{};
-            m.mix(out, 960);
-            for (int at = 0; at < 960 && !m.closed;) {
-                int n = AAudioStream_write(m.device, out + at * 2, 960 - at, 100000000);
-                if (n < 0) {
-                    m.failed = true;
-                    return nullptr;
-                }
-                at += n;
-            }
-        }
-        return nullptr;
-    }
-#endif
-    void start() {
-        closed = paused = failed = false;
-#ifdef __ANDROID__
-        AAudioStreamBuilder *b = nullptr;
-        if (AAudio_createStreamBuilder(&b) != AAUDIO_OK) {
-            failed = true;
-            return;
-        }
-        AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_FLOAT);
-        AAudioStreamBuilder_setSampleRate(b, 48000);
-        AAudioStreamBuilder_setChannelCount(b, 2);
-        auto ok = AAudioStreamBuilder_openStream(b, &device);
-        AAudioStreamBuilder_delete(b);
-        if (ok == AAUDIO_OK && AAudioStream_requestStart(device) == AAUDIO_OK)
-            running = pthread_create(&thread, nullptr, write, this) == 0;
-        if (!running)
-            failed = true;
-#endif
+    atomic<bool> paused{false}, failed{false};
+    ocha::runtime::StereoOutput<Mixer> device;
+    bool hasAudio() {
+        lock_guard<mutex> guard(lock);
+        return !paused && !failed && !tracks.empty() &&
+               any_of(volume.begin(),volume.end(),[](float v){return v>0;});
     }
     void stop() {
-        closed = true;
-#ifdef __ANDROID__
-        if (running) {
-            pthread_join(thread, nullptr);
-            running = false;
-        }
-        if (device) {
-            AAudioStream_requestStop(device);
-            AAudioStream_close(device);
-            device = nullptr;
-        }
-#endif
+        device.close();
         tracks.clear();
+        failed = paused = false;
     }
     ~Mixer() { stop(); }
     void mix(float *out, unsigned count) {

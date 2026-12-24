@@ -228,22 +228,11 @@ struct Machine {
         return false;
     }
     bool restore(const Project &arc, const string &entry, const Bookmark &saved) {
-        if (!saved.page || saved.page > 50000 || saved.count > saved.answers.size() ||
-            !arc.scenes.count(entry))
+        if (!saved.valid(50000) || !arc.scenes.count(entry))
             return false;
         project = &arc;
         code = &arc.scenes.at(entry);
-        while (mark.page < saved.page) {
-            int answer = -1;
-            if (!choices.empty()) {
-                if (mark.count == saved.count)
-                    return false;
-                answer = saved.answers[mark.count];
-            }
-            if (!step(answer))
-                return false;
-        }
-        return mark.count == saved.count;
+        return saved.replayChoices(*this);
     }
     bool check(unsigned &limit, size_t &instructions) {
         while (!ended) {
@@ -280,12 +269,11 @@ struct Machine {
 struct Runtime : Reader<Machine, Project> {
     Runtime() : Reader("siglus") {}
     int onParse(ocha_session env) {
-        stop();
-        string menu = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(menu.c_str()) || !lower(menu).ends_with(".ss"))
+        string menu;
+        if (!beginParse(env, menu) || !lower(menu).ends_with(".ss"))
             return ocha_index_only(env, "Scene.pck 暂不支持，当前仅执行独立 SS 工程");
         auto root = menu.substr(0, menu.rfind('/') + 1);
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         auto list = ocha_list_files(env, ".ss");
         char item[1025];
         while (ocha_next_path(&list, item, sizeof(item)) > 0) {
@@ -305,9 +293,7 @@ struct Runtime : Reader<Machine, Project> {
         size_t instructions = 1000000;
         if (!check.restore(arc, entry, Bookmark{1}) || !check.check(count, instructions))
             return ocha_index_only(env, "SS 未到达交互或分支执行超限");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "Siglus SS");
-        return OCHA_READY;
+        return ready(env, "Siglus SS");
     }
 };
 } // namespace siglus

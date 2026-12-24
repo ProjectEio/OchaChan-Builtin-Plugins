@@ -10,6 +10,8 @@ struct PcHistory {
         u32 signature = 0;
         u32 elapsed = 0, date = 0, minute = 0;
         u32 revision = 0, locked = 0;
+        u32 minutes() const { return minute & 65535; }
+        u32 seconds() const { return (minute >> 16) % 60; }
     };
     u32 fingerprint = 0;
     u32 seconds = 0;
@@ -27,7 +29,9 @@ struct PcHistory {
 #endif
         u32 date = (local.tm_year + 1900) * 10000 + (local.tm_mon + 1) * 100 + local.tm_mday;
         u32 minute = local.tm_hour * 60 + local.tm_min;
-        return {signature, seconds, date, minute};
+        // Old v1 stamps contain only minutes since midnight. Their unused
+        // high bits decode to zero seconds without changing the save layout.
+        return {signature, seconds, date, minute | (u32(local.tm_sec) << 16)};
     }
 };
 

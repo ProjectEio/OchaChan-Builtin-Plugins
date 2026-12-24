@@ -241,26 +241,18 @@ struct Player {
         return false;
     }
     bool restore(const Script &p, const string &, const Bookmark &s) {
-        if (!s.page || s.page > p.commands.size() || s.count > s.answers.size())
+        if (!s.valid(p.commands.size()))
             return false;
         game = &p;
-        while (mark.page < s.page) {
-            if (!choices.empty() && mark.count >= s.count)
-                return false;
-            if (!step(choices.empty() ? -1 : s.answers[mark.count]))
-                return false;
-        }
-        return s.count == mark.count;
+        return s.replayChoices(*this);
     }
 };
 struct Runtime : Reader<Player, Script> {
     Runtime() : Reader("maika") {}
     int onParse(ocha_session env) {
-        stop();
-        entry = ocha_get(env, OCHA_FIELD_ENTRY);
-        path = ocha_data_dir(env);
-        if (!ocha_valid_path(entry.c_str()))
+        if (!beginParse(env, entry))
             return OCHA_API_ERROR;
+        const string path = ocha_data_dir(env);
         auto base = entry.substr(0, entry.rfind('/') + 1);
         Entry main{};
         auto add = [&](string key, Entry file) {
@@ -301,9 +293,7 @@ struct Runtime : Reader<Player, Script> {
         }
         if (!arc.parse(main.read()) || !Player{}.restore(arc, entry, Bookmark{1}))
             return ocha_index_only(env, "ADB 缺少可执行对白、资源或有效的分支指令");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "MAIKA ADB");
-        return OCHA_READY;
+        return ready(env, "MAIKA ADB");
     }
 };
 } // namespace maika

@@ -79,22 +79,26 @@ struct Player {
     Timing timing{};
     Audio audio{};
     AvInfo av{};
-    std::string library, path, saveDir, root, saveKey;
+    const char *const library;
+    std::string path, saveDir, root, saveKey;
     std::vector<uint8_t> bytes;
     std::vector<int16_t> samples;
     unsigned format = 0, held = 0, pulse = 0, touch = 0;
-    bool loaded = false, initialized = false, paused = false, ended = false;
+    enum class Phase { Idle, Initialized, Loaded };
+    Phase phase = Phase::Idle;
+    bool paused = false, ended = false;
     double elapsed = 0, gameTime = 0;
     // libretro callbacks have no user data. Only one session may claim this core.
     static inline std::atomic<Player *> owner{nullptr};
     static Player *current() { return owner.load(std::memory_order_relaxed); }
+    explicit Player(const char *library) : library(library) {}
     ~Player() { close(); }
 
-    int accept(ocha_session env, const char *name, const char *title, const char *kind) {
+    int accept(ocha_session env, const char *title, const char *kind) {
         const char *entry = ocha_get(env, OCHA_FIELD_ENTRY);
         char full[4096];
         if (!runtime::joinPath(full, sizeof(full), ocha_data_dir(env), entry)) return OCHA_DECLINED;
-        library = name;
+        if (!ocha_lib_path(env, library)) return ocha_index_only(env, "缺少原生运行库");
         path = full;
         root = ocha_data_dir(env);
         saveDir = ocha_save_dir(env);
@@ -102,7 +106,6 @@ struct Player {
         unsigned hash = 2166136261u;
         for (unsigned char c : rel) hash = (hash ^ c) * 16777619u;
         saveKey = std::string(spec.id) + "-" + std::to_string(hash);
-        if (!ocha_lib_path(env, name)) return ocha_index_only(env, "当前安装包缺少对应的原生运行库");
         return ocha_set_entry(env, rel.c_str(), title, kind, rel.c_str());
     }
     static void log(int level, const char *fmt, ...) {
@@ -189,7 +192,7 @@ struct Player {
         return id < 16 && (bits & (1u << id));
     }
     void persist(bool restore) {
-        if (!loaded || saveDir.empty()) return;
+        if (phase != Phase::Loaded || saveDir.empty()) return;
         size_t size = core.get_memory_size(0);
         if (!size || size > 16u << 20) return;
         auto data = core.get_memory_data(0);
@@ -210,20 +213,20 @@ struct Player {
     void close() {
         if (current() != this) return;
         out.detach();
-        if (loaded) {
+        if (phase == Phase::Loaded) {
             persist(false);
             if (audio.enable) audio.enable(false);
             core.unload_game();
         }
-        if (initialized) core.deinit();
-        initialized = loaded = false;
+        if (phase != Phase::Idle) core.deinit();
+        phase = Phase::Idle;
         core.lib.close();
         owner.store(nullptr, std::memory_order_release);
     }
     bool start(ocha_session env) {
         Player *empty = nullptr;
         if (!owner.compare_exchange_strong(empty, this, std::memory_order_acquire)) return false;
-        if (!core.open(env, library.c_str())) return false;
+        if (!core.open(env, library)) return false;
         core.set_environment(environment);
         core.set_video_refresh(video);
         core.set_audio_sample([](int16_t l, int16_t r) {
@@ -237,7 +240,7 @@ struct Player {
         core.set_input_poll([]{});
         core.set_input_state(input);
         core.init();
-        initialized = true;
+        phase = Phase::Initialized;
         Info info{};
         core.get_system_info(&info);
         Game game{path.c_str(), nullptr, 0, nullptr};
@@ -248,7 +251,7 @@ struct Player {
             game.data = bytes.data();
         }
         if (!core.load_game(&game)) return false;
-        loaded = true;
+        phase = Phase::Loaded;
         core.get_system_av_info(&av);
         if (!(av.fps >= 1 && av.fps <= 240)) av.fps = 60;
         if (av.rate >= 8000 && av.rate <= 192000) out.sampleRate = int(av.rate);
@@ -315,7 +318,7 @@ struct Player {
         return 0;
     }
     int onSurface(ocha_session env, ocha_event e) {
-        if (!loaded) return 0;
+        if (phase != Phase::Loaded) return 0;
         if (!out.attach(env, e->window, paused)) return -1;
         out.present(av.geometry.aspect);
         return 0;
@@ -335,14 +338,13 @@ struct Player {
         return 0;
     }
     int onFrame(ocha_session env, ocha_event e) {
-        if (!paused && !ended) {
-            elapsed += std::clamp(double(e->dt), 0.0, 0.1) * av.fps;
-            int count = int(elapsed + 0.000001);
-            elapsed -= count;
-            for (int i = 0; i < count && !ended; ++i) step();
-            if (count) out.present(av.geometry.aspect);
-        }
-        return ocha_request_frames(env, !paused && !ended);
+        if (paused || ended) return ocha_request_frames(env, false);
+        elapsed += std::clamp(double(e->dt), 0.0, 0.1) * av.fps;
+        const int count = int(elapsed + 0.000001);
+        elapsed -= count;
+        for (int i = 0; i < count && !ended; ++i) step();
+        if (count) out.present(av.geometry.aspect);
+        return ocha_request_frames(env, !ended);
     }
     int onDown(ocha_session, ocha_event e) {
         touch = pad(e->x, e->y);

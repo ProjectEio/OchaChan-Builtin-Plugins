@@ -123,23 +123,19 @@ struct Machine {
         return false;
     }
     bool restore(const Program &arc, const string &, const Bookmark &saved) {
-        if (saved.count || !saved.page || saved.page > 50000)
+        if (!saved.valid(50000, 0))
             return false;
         book = &arc;
-        while (mark.page < saved.page)
-            if (!step())
-                return false;
-        return true;
+        return saved.replayLinear(*this);
     }
 };
 struct Runtime : Reader<Machine, Program> {
     Runtime() : Reader("slg") {}
     int onParse(ocha_session env) {
-        stop();
-        string name = ocha_get(env, OCHA_FIELD_ENTRY);
-        if (!ocha_valid_path(name.c_str()))
+        string name;
+        if (!beginParse(env, name))
             return OCHA_API_ERROR;
-        path = ocha_data_dir(env);
+        const string path = ocha_data_dir(env);
         if (lower(name).ends_with(".sd")) {
             string root = name.substr(0, name.rfind('/') + 1);
             registerLooseAsset(arc, name.substr(root.size()), path + "/" + name);
@@ -170,9 +166,7 @@ struct Runtime : Reader<Machine, Program> {
         }
         if (!check.ended)
             return ocha_index_only(env, "SD 进入循环或缺少明确的等待与结束");
-        title = ocha_get(env, OCHA_FIELD_TITLE);
-        ocha_set(env, OCHA_FIELD_RUNTIME, "SLG System SD");
-        return OCHA_READY;
+        return ready(env, "SLG System SD");
     }
 };
 } // namespace slg

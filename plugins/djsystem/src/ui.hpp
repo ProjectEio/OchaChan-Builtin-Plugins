@@ -157,6 +157,7 @@ struct Interface : Screen {
             button(OCHA_ACT_LEFT,"上一页");
             button(OCHA_ACT_RIGHT,"下一页");
         }
+        if(count<controls.size())controls[count++]=output.gpu.fillModeControl();
         ocha_ui(env,controls.data(),count);
     }
     bool render() {

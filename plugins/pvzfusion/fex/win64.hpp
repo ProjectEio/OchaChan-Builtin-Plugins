@@ -265,19 +265,22 @@ public:
     bool failed() const { return workerFailed; }
     void beforePlayerLoad() { main.machine.beforePlayerLoad(); }
     bool afterPlayerLoad() { return main.machine.afterPlayerLoad(); }
+    void flushDiskCache() { main.machine.flushDiskCache(); }
     inline static thread_local WinThread *current = nullptr;
     ~WinRuntime() {
         for(auto &worker:workers) if(worker.joinable()) worker.join();
         for(auto &region:regions) if(region.own) munmap(reinterpret_cast<void *>(region.addr),region.size);
         if (current==&main) current = nullptr;
     }
-    bool open(std::span<const uint8_t> snapshot, const char *directory) {
+    bool open(std::span<const uint8_t> snapshot, const char *directory, const char *cacheDir = nullptr) {
         if (current || !directory) return false;
-        if (!image.map(snapshot) || image.imports!=227) {
+        if (!image.map(snapshot, cacheDir) || image.imports!=227) {
             guestNote("map failed counts=%u:%u:%u errno=%d",image.relocations,image.imports,image.apiCount,errno);
             return false;
         }
-        if (!main.machine.open()) {
+        // Deterministic ID derived from the pinned GameAssembly.dll SHA-256 (e28041c9de2a36f8).
+        static constexpr uint64_t assemblyFileId = 0xe28041c9de2a36f8ULL;
+        if (!main.machine.open(cacheDir, image.base(), image.size(), 0x2bfc000, assemblyFileId)) {
             guestNote("FEX startup failed page=%ld errno=%d", sysconf(_SC_PAGESIZE),errno);
             return false;
         }
@@ -303,10 +306,13 @@ public:
         return true;
     }
     bool boot() {
-        guestNote("Loading game runtime");
+        guestNote("Loading game runtime (base=0x%lx)", static_cast<unsigned long>(image.base()));
         if (!main.machine.call(image.entry(), {image.base(),1}) || !uint32_t(main.machine.rax)) return false;
         guestNote("DLL_PROCESS_ATTACH complete");
         return true;
+    }
+    void detachPrepThread() {
+        if (current == &main) current = nullptr;
     }
     // Refresh host roots before entering managed code or allocating a
     // managed object. Leaf metadata lookups can retain the previous frame.

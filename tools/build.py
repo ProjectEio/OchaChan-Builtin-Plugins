@@ -23,20 +23,26 @@ def run(*args):
 
 
 def build_library(dest, name, source, *, android, exports, link=()):
-    folder = ROOT / "third_party" / name
+    source_folder = ROOT / "third_party" / name
     dest.mkdir(parents=True, exist_ok=True)
     if android:
         out = dest / f"lib{name}.so"
         compiler = LLVM / "clang.exe"
-        flags = [
-            "--target=aarch64-linux-android34", "-fPIC", "-Wl,-z,max-page-size=16384",
-            "-Wl,-z,relro,-z,now", f"-Wl,-soname,{out.name}",
-        ]
+        compile_flags = ["--target=aarch64-linux-android34", "-fPIC"]
+        link_flags = ["--target=aarch64-linux-android34", "-fPIC", "-Wl,-z,max-page-size=16384",
+                      "-Wl,-z,relro,-z,now", f"-Wl,-soname,{out.name}"]
     else:
         out = dest / f"{name}.dll"
         compiler = "clang"
-        flags = ["-D_CRT_SECURE_NO_WARNINGS", *(f"-Wl,/EXPORT:{symbol}" for symbol in exports)]
-    run(compiler, "-O2", "-shared", *flags, "-I", folder, "-o", out, folder / source, *link)
+        compile_flags = ["-D_CRT_SECURE_NO_WARNINGS"]
+        link_flags = [*(f"-Wl,/EXPORT:{symbol}" for symbol in exports)]
+    # Keep intermediate objects in a disposable directory. The compile step is
+    # cacheable while the final link remains outside ccache.
+    with tempfile.TemporaryDirectory(prefix=f".{name}-", dir=dest) as folder:
+        obj = Path(folder) / f"{name}.o"
+        run(*wrap_compiler(compiler), "-O2", *compile_flags, "-I", source_folder,
+            "-c", source_folder / source, "-o", obj)
+        run(compiler, "-shared", *link_flags, obj, *link, "-o", out)
     return out
 
 
@@ -55,6 +61,7 @@ def build_vorbis(dest, android=True):
 HOST_FLAGS = (
     "-std=c++20", "-O2", "-Wall", "-Wextra", "-D_CRT_SECURE_NO_WARNINGS",
     "-I", ROOT / "sdk/include", "-I", ROOT / "native",
+    "-I", ROOT / "build/generated-headers",
 )
 HOST_UNITS = ("engine", "elf_loader", "bridge")
 
@@ -105,10 +112,12 @@ def stage_android(tmp):
         stale_tcc.unlink()
     build_lzma(dest, android=True)
     build_vorbis(dest, android=True)
-    run(LLVM / "clang++.exe", "--target=aarch64-linux-android34", "-std=c++20",
-        "-O3", "-fPIC", "-shared", "-static-libstdc++", "-fvisibility=hidden",
+    extract = tmp / "extract.o"
+    run(*wrap_compiler(LLVM / "clang++.exe"), "--target=aarch64-linux-android34", "-std=c++20",
+        "-O3", "-fPIC", "-fvisibility=hidden", ROOT / "native/extract.cpp", "-c", "-o", extract)
+    run(LLVM / "clang++.exe", "--target=aarch64-linux-android34", "-shared", "-static-libstdc++",
         "-Wl,-z,max-page-size=16384", "-Wl,-z,relro,-z,now", "-Wl,--no-undefined",
-        ROOT / "native/extract.cpp", "-lz", "-o", dest / "libocha_import.so")
+        extract, "-lz", "-o", dest / "libocha_import.so")
     so = build_host(tmp, android=True)
     so.replace(dest / "libocha.so")
     key = OUT / "debug.p12"
@@ -240,7 +249,15 @@ def run_tests(tmp, fixture, majiro_fixture, mages_fixture=None):
     export_import_samples(tmp / "matrix-tests")
     run(sys.executable, "-B", ROOT / "tests/public_games.py", "--synthetic-only")
 
-    shared = ("-I", ROOT / "plugins/shared", "-I", tmp, tmp / "libocha_shared.a")
+    shared = (
+        "-I",
+        ROOT / "plugins/shared",
+        "-I",
+        ROOT / "build/generated-headers",
+        "-I",
+        tmp,
+        tmp / "libocha_shared.a",
+    )
     run(compile_test("plugin_archives", *shared), tmp / "sample.arc")
     run(compile_test("archive_readers", "-I", ROOT, *shared), tmp / "reader-tests")
     run(compile_test("playable_archives", *engine), test_plugins, tmp / "playable-archive-tests")
@@ -251,11 +268,13 @@ def run_tests(tmp, fixture, majiro_fixture, mages_fixture=None):
     run(compile_test("frame_transport", *engine, tmp / "bridge.obj"), tmp / "pipeline.dll", tmp / "frame-test")
 
     shutil.copy2(vorbis_path, tmp / vorbis_path.name)
-    mages = compile_test("mages", "-I", tmp, "-I", ROOT / "plugins/shared",
+    mages = compile_test("mages", "-I", tmp, "-I", ROOT / "build/generated-headers",
+                         "-I", ROOT / "plugins/shared",
                          "-I", ROOT / "plugins/mages/src", "-I", ROOT / "third_party/vorbis",
                          ROOT / "plugins/mages/src/images.cpp")
     run(mages, tmp / "mages-tests", *([mages_fixture] if mages_fixture else []))
-    majiro = compile_test("majiro_test", "-I", tmp, "-I", ROOT / "plugins/majiro/include",
+    majiro = compile_test("majiro_test", "-I", tmp, "-I", ROOT / "build/generated-headers",
+                          "-I", ROOT / "plugins/majiro/include",
                           "-I", ROOT / "third_party/vorbis", *engine)
     args = [test_plugins / "majiro.dll", tmp]
     if majiro_fixture:

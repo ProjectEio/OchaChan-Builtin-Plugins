@@ -3,6 +3,8 @@
 #include <initializer_list>
 #include <span>
 #include <new>
+#include <type_traits>
+#include <utility>
 
 struct ModuleSpec {
     const char *id, *name;
@@ -47,6 +49,30 @@ int ocha_register_player(ocha_module_env env, ocha_exports out) {
         return OCHA_API_ERROR;
     if constexpr (requires(Player &p, ocha_session s) { p.onPrepare(s); })
         out->prepare = [](ocha_session s) { return static_cast<Player *>(s->instance)->onPrepare(s); };
+
+    if constexpr (requires { Player::registerConfig(env); }) {
+        if (Player::registerConfig(env) < 0) return OCHA_API_ERROR;
+    } else if constexpr (requires(const Player &p) { p.stage.fillModeControl(); }) {
+        using Renderer = std::remove_cvref_t<decltype(std::declval<const Player &>().stage)>;
+        if (ocha_register_config(env, OCHA_UI_SCOPE_GLOBAL | OCHA_UI_SCOPE_CONTAINER,
+                                 OCHA_UI_SLOT_DISPLAY, Renderer::defaultFillModeControl()) < 0)
+            return OCHA_API_ERROR;
+    } else if constexpr (requires(const Player &p) { p.output.gpu.fillModeControl(); }) {
+        using Renderer = std::remove_cvref_t<decltype(std::declval<const Player &>().output.gpu)>;
+        if (ocha_register_config(env, OCHA_UI_SCOPE_GLOBAL | OCHA_UI_SCOPE_CONTAINER,
+                                 OCHA_UI_SLOT_DISPLAY, Renderer::defaultFillModeControl()) < 0)
+            return OCHA_API_ERROR;
+    } else if constexpr (requires(const Player &p) { p.out.gpu.fillModeControl(); }) {
+        using Renderer = std::remove_cvref_t<decltype(std::declval<const Player &>().out.gpu)>;
+        if (ocha_register_config(env, OCHA_UI_SCOPE_GLOBAL | OCHA_UI_SCOPE_CONTAINER,
+                                 OCHA_UI_SLOT_DISPLAY, Renderer::defaultFillModeControl()) < 0)
+            return OCHA_API_ERROR;
+    } else if constexpr (requires(const Player &p) { p.gpu.fillModeControl(); }) {
+        using Renderer = std::remove_cvref_t<decltype(std::declval<const Player &>().gpu)>;
+        if (ocha_register_config(env, OCHA_UI_SCOPE_GLOBAL | OCHA_UI_SCOPE_CONTAINER,
+                                 OCHA_UI_SLOT_DISPLAY, Renderer::defaultFillModeControl()) < 0)
+            return OCHA_API_ERROR;
+    }
 
 #define OCHA_HOOK(kind, method)                                                                    \
     if constexpr (requires(Player &p, ocha_session s, ocha_event e) { p.method(s, e); })             \

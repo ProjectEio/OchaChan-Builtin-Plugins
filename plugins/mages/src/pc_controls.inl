@@ -174,6 +174,10 @@ void storeSettings() {
     saveProgress();
 }
 int onConfig(ocha_session h, ocha_event e) {
+    if (stage.handleFillConfig(e->action, e->value)) {
+        if (stage.ready) draw();
+        return 0;
+    }
     if (panel == Panel::Settings && !hasPrompt()) {
         if (e->action == Speed)
             pc.settings.autoRate = u8(clamp(int(e->value), 0, 4) * 10 / 4);

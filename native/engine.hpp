@@ -124,6 +124,7 @@ class Engine {
 
     std::string catalog() const;
     void writeFormatsTlv(FrameBuffer &out) const;
+    void writeConfigsTlv(FrameBuffer &out) const;
     std::string analyze(const std::string &path, bool rescan);
     void open(const std::string &path);
     bool dispatch(const OchaEvent &event);

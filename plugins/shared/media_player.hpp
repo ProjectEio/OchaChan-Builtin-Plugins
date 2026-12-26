@@ -102,8 +102,15 @@ struct Player {
         ocha_input(env, OCHA_ACT_CONFIRM, OCHA_DEV_KEY, "Enter", "播放或暂停");
         ocha_input(env, OCHA_ACT_CONFIRM, OCHA_DEV_KEY, "Space", "播放或暂停");
         ocha_input(env, OCHA_ACT_CONFIRM, OCHA_DEV_GAMEPAD, "GamepadA", "播放或暂停");
-        ocha_ui(env, {ocha_button(OCHA_ACT_CONFIRM, "播放或暂停")});
+        ocha_ui(env, {ocha_button(OCHA_ACT_CONFIRM, "播放或暂停"), out.gpu.fillModeControl()});
         return ocha_request_frames(env, !finished);
+    }
+    int onConfig(ocha_session env, ocha_event e) {
+        if (out.gpu.handleFillConfig(e->action, e->value)) {
+            ocha_ui(env, {ocha_button(OCHA_ACT_CONFIRM, "播放或暂停"), out.gpu.fillModeControl()});
+            out.present(0, false);
+        }
+        return 0;
     }
     int onStop(ocha_session, ocha_event) { stop(); return 0; }
     int onSurface(ocha_session env, ocha_event e) {

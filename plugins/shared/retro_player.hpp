@@ -307,7 +307,8 @@ struct Player {
                       ocha_button(OCHA_ACT_MENU, "Start"), ocha_button(OCHA_ACT_USER + 2, "Select"),
                       ocha_button(OCHA_ACT_LEFT, "左"), ocha_button(OCHA_ACT_RIGHT, "右"),
                       ocha_button(OCHA_ACT_UP, "上"), ocha_button(OCHA_ACT_DOWN, "下"),
-                      ocha_button(OCHA_ACT_QSAVE, "快存"), ocha_button(OCHA_ACT_QLOAD, "快读")});
+                      ocha_button(OCHA_ACT_QSAVE, "快存"), ocha_button(OCHA_ACT_QLOAD, "快读"),
+                      out.gpu.fillModeControl()});
         step();
         if (ended) return -1;
         out.present(av.geometry.aspect);
@@ -315,6 +316,19 @@ struct Player {
     }
     int onStop(ocha_session, ocha_event) {
         close();
+        return 0;
+    }
+    int onConfig(ocha_session env, ocha_event e) {
+        if (out.gpu.handleFillConfig(e->action, e->value)) {
+            ocha_ui(env, {ocha_button(OCHA_ACT_CONFIRM, "A"), ocha_button(OCHA_ACT_BACK, "B"),
+                          ocha_button(OCHA_ACT_USER, "X"), ocha_button(OCHA_ACT_USER + 1, "Y"),
+                          ocha_button(OCHA_ACT_MENU, "Start"), ocha_button(OCHA_ACT_USER + 2, "Select"),
+                          ocha_button(OCHA_ACT_LEFT, "左"), ocha_button(OCHA_ACT_RIGHT, "右"),
+                          ocha_button(OCHA_ACT_UP, "上"), ocha_button(OCHA_ACT_DOWN, "下"),
+                          ocha_button(OCHA_ACT_QSAVE, "快存"), ocha_button(OCHA_ACT_QLOAD, "快读"),
+                          out.gpu.fillModeControl()});
+            out.present(av.geometry.aspect);
+        }
         return 0;
     }
     int onSurface(ocha_session env, ocha_event e) {

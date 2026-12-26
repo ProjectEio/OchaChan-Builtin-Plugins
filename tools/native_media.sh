@@ -1,12 +1,18 @@
 set -eu
 export PATH=/usr/bin
 stage="$PWD/stage"
+ccache_bin="${OCHA_CCACHE:-}"
+if [ -n "$ccache_bin" ]; then
+    ccache_bin="$(cygpath -u "$ccache_bin" 2>/dev/null || printf '%s' "$ccache_bin")"
+fi
+prefix=""
+if [ -n "$ccache_bin" ]; then prefix="$ccache_bin "; fi
 if [ "$1" = windows ]; then
     export PATH=/mingw64/bin:/usr/bin
-    target=(--target-os=mingw32 --arch=x86_64 --disable-x86asm --cc=gcc --ar=ar --ranlib=ranlib --nm=nm --strip=strip)
+    target=(--target-os=mingw32 --arch=x86_64 --disable-x86asm --cc="${prefix}gcc" --ar=ar --ranlib=ranlib --nm=nm --strip=strip)
 else
     export PATH="$(cygpath -u "$ANDROID_NDK_HOME")/toolchains/llvm/prebuilt/windows-x86_64/bin:/usr/bin:/mingw64/bin"
-    target=(--target-os=android --arch=aarch64 --cc="clang --target=aarch64-linux-android34"
+    target=(--target-os=android --arch=aarch64 --cc="${prefix}clang --target=aarch64-linux-android34"
             --ar=llvm-ar --nm=llvm-nm --ranlib=llvm-ranlib --strip=llvm-strip --host-cc="$(cygpath -u "$HOST_CLANG")")
 fi
 mkdir -p out-ffmpeg

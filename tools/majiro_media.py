@@ -3,8 +3,10 @@
 from pathlib import Path
 
 if __package__:
+    from .android_env import ccache_path
     from .native_media import build, dependencies
 else:
+    from android_env import ccache_path
     from native_media import build, dependencies
 
 
@@ -53,6 +55,10 @@ def typeface(work, platform, jobs):
             paths.append(str(toolchain))
             options.update(CMAKE_C_COMPILER=(toolchain / "gcc.exe").as_posix(),
                            CMAKE_RC_COMPILER=(toolchain / "windres.exe").as_posix())
+        if cache := ccache_path():
+            launcher = Path(cache).as_posix()
+            options["CMAKE_C_COMPILER_LAUNCHER"] = launcher
+            options["CMAKE_CXX_COMPILER_LAUNCHER"] = launcher
         env = dict(os.environ, PATH=os.pathsep.join([*paths, os.environ["PATH"]]))
         with (folder / "compile.log").open("w") as log:
             for args in (["-S", "freetype", "-B", "build", "-G", "Ninja",

@@ -1,4 +1,5 @@
 #pragma once
+#include "font_metrics.hpp"
 #include "resources.hpp"
 
 namespace ocha::unity {
@@ -15,6 +16,8 @@ struct Node {
     const Ref *highlight = nullptr;
     const Ref *image = nullptr;
     float x = 0, y = 0, w = 0, h = 0;
+    float scaleX = 1.0f, scaleY = 1.0f;
+    int flip180 = 0;
     int active = 0;
     int ready = 0;
     int isText = 0;
@@ -25,12 +28,14 @@ struct SceneGraph {
     u32 count = 0;
     Node *pressed = nullptr;
     float windowAlpha = 1.0f;
+    FontMetrics fontMetrics{};
 
     void reset() noexcept {
         nodes = nullptr;
         count = 0;
         pressed = nullptr;
         windowAlpha = 1.0f;
+        fontMetrics.reset();
     }
 
     static u32 componentCount(const Object *game) noexcept {
@@ -114,19 +119,67 @@ struct SceneGraph {
 
     static void place(Node *n, const Node *parent) noexcept {
         const u8 *t = n->transform->data;
+        const float rawSx = real(t + 40);
+        const float rawSy = real(t + 44);
+        const float localSx = rawSx == 0.0f ? 1.0f : (rawSx < 0.0f ? -rawSx : rawSx);
+        const float localSy = rawSy == 0.0f ? 1.0f : (rawSy < 0.0f ? -rawSy : rawSy);
+        const float rz = real(t + 20);
+        const float rw = real(t + 24);
+        const int localFlip180 = ((rz > 0.95f || rz < -0.95f) && rw > -0.2f && rw < 0.2f) ? 1 : 0;
+        const float psx = parent->scaleX > 0.0f ? parent->scaleX : 1.0f;
+        const float psy = parent->scaleY > 0.0f ? parent->scaleY : 1.0f;
+        n->scaleX = psx * localSx;
+        n->scaleY = psy * localSy;
+        n->flip180 = parent->flip180 ^ localFlip180;
+
         if (n->transform->type == 4) {
             n->w = n->h = 0;
-            n->x = parent->x + parent->w * 0.5f + real(t + 28);
-            n->y = parent->y + parent->h * 0.5f - real(t + 32);
+            const float dx = real(t + 28) * psx;
+            const float dy = real(t + 32) * psy;
+            n->x = parent->x + parent->w * 0.5f + (parent->flip180 ? -dx : dx);
+            n->y = parent->y + parent->h * 0.5f + (parent->flip180 ? dy : -dy);
             return;
         }
         const u8 *r = t + n->transform->size - 40;
-        const float left = parent->x + real(r) * parent->w;
-        const float top = parent->y + (1.0f - real(r + 12)) * parent->h;
-        n->w = (real(r + 8) - real(r)) * parent->w + real(r + 24);
-        n->h = (real(r + 12) - real(r + 4)) * parent->h + real(r + 28);
-        n->x = left + real(r + 16) - real(r + 32) * real(r + 24);
-        n->y = top - real(r + 20) - (1.0f - real(r + 36)) * real(r + 28);
+        const float ancMinX = real(r);
+        const float ancMinY = real(r + 4);
+        const float ancMaxX = real(r + 8);
+        const float ancMaxY = real(r + 12);
+        const float apX = real(r + 16);
+        const float apY = real(r + 20);
+        const float sdX = real(r + 24);
+        const float sdY = real(r + 28);
+        const float pivX = real(r + 32);
+        const float pivY = real(r + 36);
+
+        // Compute RectTransform in parent's local unscaled rect space, then scale & rotate around pivot.
+        const float parentLocalW = parent->w / psx;
+        const float parentLocalH = parent->h / psy;
+        const float localW = (ancMaxX - ancMinX) * parentLocalW + sdX;
+        const float localH = (ancMaxY - ancMinY) * parentLocalH + sdY;
+        const float localLeft = ancMinX * parentLocalW + apX - pivX * sdX;
+        const float localTop = (1.0f - ancMaxY) * parentLocalH - apY - (1.0f - pivY) * sdY;
+
+        // Apply node's own local scale around its own pivot.
+        const float pivLocalX = localLeft + pivX * localW;
+        const float pivLocalY = localTop + (1.0f - pivY) * localH;
+        const float scaledW = localW * localSx;
+        const float scaledH = localH * localSy;
+        float x0 = pivLocalX - pivX * scaledW;
+        float y0 = pivLocalY - (1.0f - pivY) * scaledH;
+
+        // If parent is rotated 180 deg around its pivot (e.g., MessageText/IconRoot), mirror child around parent center.
+        if (parent->flip180) {
+            const float cx = parentLocalW * 0.5f;
+            const float cy = parentLocalH * 0.5f;
+            x0 = 2.0f * cx - (x0 + scaledW);
+            y0 = 2.0f * cy - (y0 + scaledH);
+        }
+
+        n->w = scaledW * psx;
+        n->h = scaledH * psy;
+        n->x = parent->x + x0 * psx;
+        n->y = parent->y + y0 * psy;
     }
 
     bool resolve(Node *n, int depth) noexcept {
@@ -147,6 +200,9 @@ struct SceneGraph {
         if (!n->parent || screenCanvas) {
             n->w = 1280.0f;
             n->h = 720.0f;
+            n->scaleX = 1.0f;
+            n->scaleY = 1.0f;
+            n->flip180 = 0;
         } else {
             if (!resolve(n->parent, depth + 1))
                 return false;
@@ -233,8 +289,9 @@ struct SceneGraph {
         return count > 0;
     }
 
-    static void useFont(ocha_session h, const ResourceTable &res, Node *node) noexcept {
-        if (!h || !node || !node->graphic)
+    void useFont(ocha_session h, const ResourceTable &res, Node *node) noexcept {
+        fontMetrics.reset();
+        if (!node || !node->graphic)
             return;
         Object *font = res.shared.find(le(node->graphic->data + 92));
         if (!font || font->type != 128 || font->size < 16)
@@ -244,8 +301,10 @@ struct SceneGraph {
             const u32 tag = be(font->data + p + 4);
             if (n > 1024 && n <= font->size - p - 4 &&
                 (tag == 0x10000u || tag == 0x4f54544fu || tag == 0x74746366u)) {
-                ocha_set_font(h, res.sharedPath,
-                            static_cast<u64>(font->data - res.shared.view.data) + p + 4, n);
+                fontMetrics.load(font->data + p + 4, n);
+                if (h)
+                    ocha_set_font(h, res.sharedPath,
+                                  static_cast<u64>(font->data - res.shared.view.data) + p + 4, n);
                 return;
             }
         }
@@ -320,20 +379,35 @@ struct SceneGraph {
         return out;
     }
 
-    static void paintText(ocha_session h, Node *node, const char *text, float dy) noexcept {
-        if (!h || !node || !node->graphic || !node->isText || !text || !*text ||
+    void paintText(ocha_session h, Node *node, const char *text, float dy,
+                   float alphaMul = 1.0f) const noexcept {
+        if (!h || !node || !node->graphic || !node->isText || !text || !*text || alphaMul <= 0.0f ||
             !(node->w > 0 && node->w <= 16384.0f))
             return;
         const u8 *g = node->graphic->data;
-        const u32 size = le(g + 100);
-        if (!size || size > 256)
+        const u32 rawSize = le(g + 100);
+        if (!rawSize || rawSize > 256)
             return;
-        const u32 color = graphicColor(node);
-        const bool centered = node->graphic->size >= 124 && le(g + 120) == 4;
+        const float fontScale = node->scaleY > 0.0f ? node->scaleY : 1.0f;
+        const float drawSize = static_cast<float>(rawSize) * fontScale;
+        u32 color = graphicColor(node);
+        if (alphaMul < 1.0f)
+            color = (color & 0xffffffu) | (static_cast<u32>((color >> 24) * alphaMul) << 24);
         char buffer[2048];
-        ocha_draw_text(h, centered ? 1 : 0, node->x,
-                     node->y + dy + (centered ? (node->h - static_cast<float>(size)) * 0.5f : 0.0f),
-                     static_cast<float>(size), node->w, color, plainText(text, buffer, sizeof(buffer)));
+        const char *plain = plainText(text, buffer, sizeof(buffer));
+        const u32 anchor = node->graphic->size >= 124 ? le(g + 120) : 0u;
+        const bool centered = (anchor % 3u) == 1u;
+        const u32 vAlign = anchor / 3u; // 0=Upper, 1=Middle, 2=Lower
+        float yOffset = 0.0f;
+        if (vAlign > 0u) {
+            const TextMeasure tm = fontMetrics.measure(plain, drawSize, node->w, 1.30f);
+            if (vAlign == 1u)
+                yOffset = (node->h - tm.totalHeight) * 0.5f;
+            else
+                yOffset = node->h - tm.totalHeight;
+        }
+        ocha_draw_text(h, centered ? 1 : 0, node->x, node->y + dy + yOffset, drawSize, node->w,
+                       color, plain);
     }
 
     void paintLabel(ocha_session h, const ResourceTable &res, Node *n) const noexcept {

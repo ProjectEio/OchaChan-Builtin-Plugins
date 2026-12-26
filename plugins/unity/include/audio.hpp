@@ -254,7 +254,8 @@ struct AudioEngine {
         DecodedSound sound{};
         double cursor = 0.0;
         float volume = 1.0f;
-        float fadeRate = 0.0f; // <0 fades out to 0 and stops.
+        float targetVolume = 1.0f;
+        float fadeRate = 0.0f; // <0 fades out to 0 and stops; >0 fades in to targetVolume.
         bool loop = false;
         bool active = false;
         u32 key = 0;
@@ -315,6 +316,12 @@ struct AudioEngine {
                     c.key = 0;
                     c.sound.release();
                     break;
+                }
+            } else if (c.fadeRate > 0.0f) {
+                c.volume += c.fadeRate / static_cast<float>(kOutputRate);
+                if (c.volume >= c.targetVolume) {
+                    c.volume = c.targetVolume;
+                    c.fadeRate = 0.0f;
                 }
             }
             const u32 idx = static_cast<u32>(c.cursor);
@@ -442,14 +449,22 @@ struct AudioEngine {
         return decodeFsb5Pcm(ref.file, sample, out);
     }
 
-    void playBgm(ocha_session h, u32 key, const AudioRef *ref, float volume = 1.0f) noexcept {
+    void playBgm(ocha_session h, u32 key, const AudioRef *ref, float volume = 1.0f,
+                 float fadeInSec = 0.0f) noexcept {
         if (!ref)
             return;
         ensureStarted();
+        const float target = volume > 0.0f ? volume : 1.0f;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (bgm.active && bgm.key == key)
+            if (bgm.active && bgm.key == key) {
+                bgm.targetVolume = target;
+                if (bgm.fadeRate < 0.0f) {
+                    bgm.fadeRate = fadeInSec > 0.05f ? (target / fadeInSec) : 0.0f;
+                    if (bgm.fadeRate == 0.0f) bgm.volume = target;
+                }
                 return;
+            }
         }
         DecodedSound decoded{};
         if (!decodeClip(h, *ref, decoded))
@@ -458,8 +473,14 @@ struct AudioEngine {
         bgm.sound.release();
         bgm.sound = decoded;
         bgm.cursor = 0.0;
-        bgm.volume = volume > 0.0f ? volume : 1.0f;
-        bgm.fadeRate = 0.0f;
+        bgm.targetVolume = target;
+        if (fadeInSec > 0.05f) {
+            bgm.volume = 0.0f;
+            bgm.fadeRate = target / fadeInSec;
+        } else {
+            bgm.volume = target;
+            bgm.fadeRate = 0.0f;
+        }
         bgm.loop = true;
         bgm.active = true;
         bgm.key = key;

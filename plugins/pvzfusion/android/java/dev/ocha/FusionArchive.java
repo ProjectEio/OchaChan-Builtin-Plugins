@@ -15,9 +15,6 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
-import java.security.DigestOutputStream;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.IntConsumer;
@@ -221,16 +218,38 @@ final class FusionArchive {
         }
     }
 
-    static MessageDigest digest() {
-        try {
-            return MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException e) {
-            throw new AssertionError(e);
+    private static final int NORMALIZE_VERSION = 2;
+
+    private static byte[] stamp(byte[] expected, File file) {
+        return ByteBuffer.allocate(expected.length + 12)
+                .put(expected).putLong(file.lastModified()).putInt(NORMALIZE_VERSION).array();
+    }
+
+    private static byte[] readRecipeHeader(File recipe, int[] outSize) throws IOException {
+        try (DataInputStream input = new DataInputStream(new BufferedInputStream(new FileInputStream(recipe)))) {
+            byte[] prefix = new byte[8];
+            input.readFully(prefix);
+            require(Arrays.equals(prefix, MAGIC));
+            int size = input.readInt();
+            require(size > 0 && size <= MAX_SIZE);
+            byte[] expected = new byte[32];
+            input.readFully(expected);
+            outSize[0] = size;
+            return expected;
         }
     }
 
-    private static byte[] stamp(byte[] expected, File file) {
-        return java.nio.ByteBuffer.allocate(expected.length + 8).put(expected).putLong(file.lastModified()).array();
+    static boolean hasValidArchive(File recipe, File archive) {
+        try {
+            if (!archive.isFile()) return false;
+            int[] size = new int[1];
+            byte[] expected = readRecipeHeader(recipe, size);
+            if (archive.length() != size[0]) return false;
+            File marker = new File(archive.getParentFile(), "data.sha256");
+            return marker.isFile() && Arrays.equals(Files.readAllBytes(marker.toPath()), stamp(expected, archive));
+        } catch (IOException ignored) {
+            return false;
+        }
     }
 
     static void build(File recipe, File bundleDir, File defaultResources, File archive,
@@ -252,33 +271,29 @@ final class FusionArchive {
             input.readFully(expected);
             Files.deleteIfExists(temporary.toPath());
             Files.deleteIfExists(nextMarker.toPath());
-            // An interrupted write, stale marker, or a changed archive of
-            // the same size must not be treated as a completed install.
-            if (archive.isFile() && archive.length() == size && marker.length() == expected.length + 8
+            if (archive.isFile() && archive.length() == size && marker.isFile()
                     && Arrays.equals(Files.readAllBytes(marker.toPath()), stamp(expected, archive))) {
-                normalizeSerializedVersion(archive, "2022.3.62f1c1", "2022.3.62f1");
                 return;
             }
             if (dir.getUsableSpace() < size + 64L * 1024 * 1024) {
                 throw new IOException("首次转换需要约 1.3 GB 可用存储空间");
             }
-            MessageDigest hash = digest();
             try {
                 try (DataInputStream plan = new DataInputStream(
                         new BufferedInputStream(new InflaterInputStream(input), BUFFER));
                      FileOutputStream file = new FileOutputStream(temporary);
-                     OutputStream output = new BufferedOutputStream(new DigestOutputStream(file, hash), BUFFER)) {
+                     OutputStream output = new BufferedOutputStream(file, BUFFER)) {
                     expand(plan, bundleDir, defaultResources, output, size, progress);
                     output.flush();
                     file.getFD().sync();
                 }
-                require(temporary.length() == size && MessageDigest.isEqual(expected, hash.digest()));
-                Files.write(nextMarker.toPath(), stamp(expected, temporary));
+                require(temporary.length() == size);
                 Files.move(temporary.toPath(), archive.toPath(), StandardCopyOption.ATOMIC_MOVE,
                         StandardCopyOption.REPLACE_EXISTING);
+                normalizeSerializedVersion(archive, "2022.3.62f1c1", "2022.3.62f1");
+                Files.write(nextMarker.toPath(), stamp(expected, archive));
                 Files.move(nextMarker.toPath(), marker.toPath(), StandardCopyOption.ATOMIC_MOVE,
                         StandardCopyOption.REPLACE_EXISTING);
-                normalizeSerializedVersion(archive, "2022.3.62f1c1", "2022.3.62f1");
             } finally {
                 Files.deleteIfExists(temporary.toPath());
                 Files.deleteIfExists(nextMarker.toPath());

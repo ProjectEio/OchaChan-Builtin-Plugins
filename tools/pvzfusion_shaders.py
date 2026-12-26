@@ -12,8 +12,10 @@ import urllib.request
 from pathlib import Path
 
 if __package__:
+    from .android_env import wrap_compiler
     from .pvzfusion_android import BUILD
 else:
+    from android_env import wrap_compiler
     from pvzfusion_android import BUILD
 
 TOOLKIT = '6a243dc6eb41396efbe9e42bd9b31ebec747f3ca'
@@ -77,7 +79,7 @@ def compile_tool(source_dir, toolkit, output, jobs):
     def compile_one(file):
         obj = source_dir.parent / (file.name + '.o')
         compiler = 'clang' if file.suffix == '.c' else 'clang++'
-        subprocess.run([compiler, *flags, '-c', file, '-o', obj], cwd=obj.parent, check=True)
+        subprocess.run([*wrap_compiler(compiler), *flags, '-c', file, '-o', obj], cwd=obj.parent, check=True)
         return obj
 
     files = [source_dir / 'src/cbstring' / n for n in ('bsafe.c', 'bstraux.c', 'bstrlib.c')]

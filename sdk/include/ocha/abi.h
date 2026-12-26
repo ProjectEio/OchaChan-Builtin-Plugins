@@ -109,6 +109,15 @@ typedef struct OchaInputBinding {
 enum OchaUiKind { OCHA_BUTTON = 1, OCHA_TOGGLE, OCHA_SLIDER, OCHA_SELECT };
 #define OCHA_MAX_CONTROLS 128u
 
+/* Scope & placement hints for init-time registered plugin config controls. */
+#define OCHA_UI_SCOPE_GLOBAL    1u
+#define OCHA_UI_SCOPE_CONTAINER 2u
+
+#define OCHA_UI_SLOT_ENGINE   0
+#define OCHA_UI_SLOT_BASIC    1
+#define OCHA_UI_SLOT_DISPLAY  2
+#define OCHA_UI_SLOT_CONTROLS 3
+
 /* Borrowed only during ocha_ui. IDs are stable within a plugin. */
 typedef struct OchaControl {
     int kind, id;
@@ -214,6 +223,7 @@ typedef struct OchaModuleEnv {
     unsigned abi, size;
     void *context;
     int (*add_detector)(void *, const OchaDetector *);
+    int (*add_config)(void *, unsigned scope, int slot, const OchaControl *item);
 } OchaModuleEnv;
 
 typedef int (*OchaModuleInit)(const OchaModuleEnv *, OchaPlugin *);

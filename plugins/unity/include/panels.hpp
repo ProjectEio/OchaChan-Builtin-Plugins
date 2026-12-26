@@ -1,6 +1,8 @@
 #pragma once
 #include "scenario.hpp"
 #include "scene.hpp"
+#include <cstdio>
+#include <ctime>
 
 namespace ocha::unity {
 
@@ -33,8 +35,14 @@ struct PanelController {
     Page panel = Page::Play;
     int page = 0;
     int viewIndex = 0;
+    u32 viewGroup = 0;
+    int viewSubIndex = 0;
     int historyTop = 0;
     Playback playback = Playback::Title;
+    bool logDragging = false;
+    bool logDragged = false;
+    float logDragStartY = 0.0f;
+    int logDragStartTop = 0;
 
     Node *start = nullptr;
     Node *load = nullptr;
@@ -116,8 +124,9 @@ struct PanelController {
             sliders[i] = scene.find(kSliderNames[i]);
         for (int i = 0; i < 5; ++i)
             toggles[i] = scene.find(kToggleNames[i]);
-        if (!loadSaveFile(ocha_save_dir(h), "unity", &bank, sizeof(bank)) || bank.magic != Bank::kMagic ||
-            bank.version != book.checksum) {
+        const bool loaded = loadSaveFile(ocha_save_dir(h), "unity", &bank, sizeof(bank)) &&
+                            bank.magic == Bank::kMagic && bank.version == book.checksum;
+        if (!loaded) {
             bank = {};
             bank.magic = Bank::kMagic;
             bank.version = book.checksum;
@@ -131,6 +140,62 @@ struct PanelController {
         }
         if (bank.toggles & 1u)
             ocha_notify(h, OCHA_NOTICE_FULLSCREEN, "1");
+    }
+
+    static u64 nowEpoch() noexcept {
+        const std::time_t t = std::time(nullptr);
+        return t > 0 ? static_cast<u64>(t) : 0ull;
+    }
+
+    static void formatTimestamp(u64 epoch, char *out, size_t limit) noexcept {
+        if (!epoch || limit < 18) {
+            if (limit) out[0] = 0;
+            return;
+        }
+        const std::time_t tt = static_cast<std::time_t>(epoch);
+        std::tm lt{};
+#ifdef _WIN32
+        localtime_s(&lt, &tt);
+#else
+        localtime_r(&tt, &lt);
+#endif
+        std::snprintf(out, limit, "%04d/%02d/%02d %02d:%02d",
+                      lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min);
+    }
+
+    static void clipPreviewText(const char *src, char *out, size_t limit, u32 maxChars = 34) noexcept {
+        if (!src || !*src || limit < 8) {
+            if (limit) out[0] = 0;
+            return;
+        }
+        size_t pos = 0;
+        u32 chars = 0;
+        const char *p = src;
+        while (*p && pos + 8 < limit) {
+            if (*p == '\n' || *p == '\r') {
+                ++p;
+                continue;
+            }
+            const u8 c = static_cast<u8>(*p);
+            if ((c & 0xc0u) != 0x80u) {
+                if (chars >= maxChars) {
+                    out[pos++] = static_cast<char>(0xe2);
+                    out[pos++] = static_cast<char>(0x80);
+                    out[pos++] = static_cast<char>(0xa6);
+                    break;
+                }
+                ++chars;
+            }
+            out[pos++] = *p++;
+        }
+        out[pos] = 0;
+    }
+
+    void recordLatest(const ScriptBook &book, const ScenarioPlayer &player) noexcept {
+        bank.latest = player.bookmark(book);
+        const Ref *image = player.story.event ? player.story.event : player.story.background;
+        bank.latestPreview = image ? Bank::Preview{image->name, image->variant} : Bank::Preview{};
+        bank.latestTime = nowEpoch();
     }
 
     static bool validBookmark(const ScriptBook &book, Bookmark b) noexcept {
@@ -190,7 +255,7 @@ struct PanelController {
             return false;
         playback = Playback::Manual;
         panel = Page::Play;
-        bank.latest = player.bookmark(book);
+        recordLatest(book, player);
         persist(h);
         return true;
     }
@@ -235,6 +300,44 @@ struct PanelController {
         draggingSlider = -1;
     }
 
+    bool beginLogDrag(const SceneGraph &scene, ocha_event e) noexcept {
+        logDragging = logDragged = false;
+        if (panel != Page::Log) return false;
+        Node *list = scene.child(backlog, "ListView");
+        if (!SceneGraph::hit(list, e, 0)) return false;
+        logDragging = true;
+        logDragStartY = e->y;
+        logDragStartTop = historyTop;
+        return true;
+    }
+
+    bool moveLogDrag(const SceneGraph &scene, const ScenarioPlayer &player, ocha_event e) noexcept {
+        if (!logDragging || panel != Page::Log) return false;
+        Node *list = scene.child(backlog, "ListView");
+        if (!list || !logItem) return false;
+        SceneGraph::place(logItem, list);
+        Object *layout = SceneGraph::behaviour(scene.child(list, "Content"), 56);
+        const float step = logItem->h + (layout ? real(layout->data + 40) : 0.0f);
+        if (!(step > 0.0f)) return false;
+        const float usableH = list->h > 54.0f ? (list->h - 54.0f) : list->h;
+        const int count = static_cast<int>(usableH / step);
+        const int total = player.historyCount < ScenarioPlayer::kLogSize
+                              ? static_cast<int>(player.historyCount)
+                              : ScenarioPlayer::kLogSize;
+        const int maxTop = total > count ? (total - count) : 0;
+        const float dy = e->y - logDragStartY;
+        if (dy > 14.0f || dy < -14.0f) logDragged = true;
+        int nextTop = logDragStartTop + static_cast<int>(dy / (step * 0.65f));
+        if (nextTop < 0) nextTop = 0;
+        if (nextTop > maxTop) nextTop = maxTop;
+        historyTop = nextTop;
+        return true;
+    }
+
+    void endLogDrag() noexcept {
+        logDragging = false;
+    }
+
     void drawSettings(ocha_session h, GpuRenderer &gpu, ResourceTable &res,
                       SceneGraph &scene) const noexcept {
         for (int i = 0; i < SliderCount; ++i) {
@@ -243,13 +346,24 @@ struct PanelController {
                 continue;
             const float v = clamp01(bank.sliders[i]);
             SceneGraph::layoutChildren(n);
-            if (Node *fill = scene.child(scene.child(n, "Fill Area"), "Fill")) {
-                fill->w *= v;
-            }
-            if (Node *handle = scene.child(scene.child(n, "Handle Area"), "handle")) {
+            Node *handle = scene.child(scene.child(n, "Handle Area"), "handle");
+            float handleCenterX = 0.0f;
+            if (handle) {
                 const float areaX = handle->parent->x;
                 const float areaW = handle->parent->w;
-                handle->x = areaX + v * areaW - handle->w * 0.5f;
+                handleCenterX = areaX + v * areaW;
+                handle->x = handleCenterX - handle->w * 0.5f;
+            }
+            if (Node *fill = scene.child(scene.child(n, "Fill Area"), "Fill")) {
+                if (handle) {
+                    const float maxW = fill->w;
+                    float fw = handleCenterX - fill->x;
+                    if (fw < 0.0f) fw = 0.0f;
+                    if (fw > maxW) fw = maxW;
+                    fill->w = fw;
+                } else {
+                    fill->w *= v;
+                }
             }
         }
         for (int i = 0; i < 5; ++i)
@@ -257,7 +371,8 @@ struct PanelController {
         scene.paintTree(h, gpu, res, settings);
     }
 
-    void handleSettings(ocha_session h, SceneGraph &scene, ocha_event e) noexcept {
+    void handleSettings(ocha_session h, SceneGraph &scene, ocha_event e,
+                        AudioEngine *audio = nullptr, const ResourceTable *res = nullptr) noexcept {
         if (draggingSlider >= 0) {
             updateSlider(draggingSlider, e->x, scene);
             endSliderDrag();
@@ -269,6 +384,14 @@ struct PanelController {
         } else if (SceneGraph::hit(scene.child(buttons, "Button-BackTitle"), e, 0)) {
             close(h);
             playback = Playback::Title;
+            if (audio) {
+                audio->stopSfx();
+                audio->stopVoice();
+                if (res) {
+                    if (const AudioRef *titleBgm = res->lookupAudio("bgm01"))
+                        audio->playBgm(h, keyHash("bgm01"), titleBgm, 1.0f, 0.4f);
+                }
+            }
         } else if (SceneGraph::hit(scene.child(buttons, "Button-DefaultAll"), e, 0)) {
             applyDefaults();
             ocha_notify(h, OCHA_NOTICE_FULLSCREEN, "0");
@@ -336,9 +459,9 @@ struct PanelController {
         SceneGraph::layoutChildren(n);
     }
 
-    static void paintNumber(ocha_session h, Node *label, u32 value) noexcept {
+    static void paintNumber(ocha_session h, const SceneGraph &scene, Node *label, u32 value) noexcept {
         char buf[16]{};
-        SceneGraph::paintText(h, label, formatUint(value, buf + sizeof(buf)), 0);
+        scene.paintText(h, label, formatUint(value, buf + sizeof(buf)), 0);
     }
 
     bool carousel(GpuRenderer &gpu, ResourceTable &res, const SceneGraph &scene, Node *arrows, int pages,
@@ -348,22 +471,42 @@ struct PanelController {
         if (!dot || !group->active || pages < 1)
             return false;
         Object *layout = SceneGraph::behaviour(group, 56);
-        const float stride = dot->w + (layout ? real(layout->data + 40) : 0.0f);
-        const float center = group->x + group->w * 0.5f;
+        float stride = dot->w + (layout ? real(layout->data + 40) : 0.0f);
+        float center = group->x + group->w * 0.5f;
+        Node *leftBtn = scene.child(arrows, "ShiftLeft");
+        Node *rightBtn = scene.child(arrows, "ShiftRight");
+        const float origW = dot->w, origH = dot->h, origY = dot->y;
+        const float drawSize = (dot->image && dot->image->width > 0 && dot->image->width < dot->w)
+                                   ? static_cast<float>(dot->image->width)
+                                   : dot->w;
+        if (leftBtn && rightBtn && rightBtn->x > leftBtn->x + leftBtn->w + 32.0f) {
+            const float avail = (rightBtn->x - 14.0f) - (leftBtn->x + leftBtn->w + 14.0f);
+            center = (leftBtn->x + leftBtn->w + rightBtn->x) * 0.5f;
+            if (pages * stride > avail)
+                stride = avail / static_cast<float>(pages);
+        }
+        dot->w = drawSize;
+        dot->h = drawSize;
+        dot->y = origY + (origH - drawSize) * 0.5f;
+        bool hitAny = false;
         for (int i = 0; i < pages; ++i) {
             dot->x = center + (i - (pages - 1) * 0.5f) * stride - dot->w * 0.5f;
             if (e) {
                 if (!SceneGraph::hit(dot, e, 0))
                     continue;
                 page = i;
-                return true;
+                hitAny = true;
+                break;
             }
             SceneGraph::layoutChildren(dot);
             scene.paintNode(gpu, res, dot, 0);
             if (i == page)
                 scene.paintNode(gpu, res, scene.child(dot, "Checkmark"), 0);
         }
-        return false;
+        dot->w = origW;
+        dot->h = origH;
+        dot->y = origY;
+        return hitAny;
     }
 
     bool savePanel(ocha_session h, GpuRenderer &gpu, ResourceTable &res, const ScriptBook &book,
@@ -377,10 +520,17 @@ struct PanelController {
             scene.paintNode(
                 gpu, res,
                 scene.child(scene.child(saves, panel == Page::Save ? "Save" : "Load"), "Title"), 0);
-            if (count && g.arrows)
-                for (Node *node = g.arrows->first; node; node = node->next)
-                    if (!SceneGraph::isNamed(node, "Carousels"))
-                        scene.paintTree(h, gpu, res, node);
+            if (count && g.arrows) {
+                const int totalPages = (Bank::kSlotCount + count - 1) / count;
+                for (Node *node = g.arrows->first; node; node = node->next) {
+                    if (SceneGraph::isNamed(node, "Carousels")) continue;
+                    float alpha = 1.0f;
+                    if (SceneGraph::isNamed(node, "ShiftLeft") && page <= 0) alpha = 0.35f;
+                    if (SceneGraph::isNamed(node, "ShiftRight") && page + 1 >= totalPages) alpha = 0.35f;
+                    if (alpha < 1.0f) scene.paintNode(gpu, res, node, 0, alpha);
+                    else scene.paintTree(h, gpu, res, node);
+                }
+            }
         } else {
             if (SceneGraph::hit(back, e, 0)) {
                 close(h);
@@ -406,8 +556,11 @@ struct PanelController {
             placeCell(g, i);
             Node *n = g.item;
             Bookmark b = bank.slots[slot];
-            if (panel == Page::Load && slot == 0 && !validBookmark(book, b))
+            bool usingLatest = false;
+            if (panel == Page::Load && slot == 0 && !validBookmark(book, b)) {
                 b = bank.latest;
+                usingLatest = true;
+            }
             if (e) {
                 if (!SceneGraph::hit(n, e, 0))
                     continue;
@@ -417,6 +570,7 @@ struct PanelController {
                 const Ref *image = player.story.event ? player.story.event : player.story.background;
                 bank.previews[slot] =
                     image ? Bank::Preview{image->name, image->variant} : Bank::Preview{};
+                bank.timestamps[slot] = nowEpoch();
                 persist(h);
                 close(h);
                 return true;
@@ -425,13 +579,20 @@ struct PanelController {
             Node *capture = scene.child(n, "CaptureImage");
             scene.paintNode(gpu, res, capture, 0);
             if (capture && validBookmark(book, b)) {
-                const auto &key = bank.previews[slot];
+                const auto &key = usingLatest ? bank.latestPreview : bank.previews[slot];
                 res.drawImage(gpu, res.lookup(key.name, key.variant), capture->x, capture->y, capture->w,
                               capture->h);
             }
-            paintNumber(h, scene.child(n, "no"), static_cast<u32>(slot + 1));
-            if (validBookmark(book, b))
-                SceneGraph::paintText(h, scene.child(n, "text"), book.rows[b.line - 1].text, 0);
+            paintNumber(h, scene, scene.child(n, "no"), static_cast<u32>(slot + 1));
+            if (validBookmark(book, b)) {
+                char dateBuf[24]{};
+                formatTimestamp(usingLatest ? bank.latestTime : bank.timestamps[slot], dateBuf, sizeof(dateBuf));
+                if (dateBuf[0])
+                    scene.paintText(h, scene.child(n, "date"), dateBuf, 0);
+                char snippet[256]{};
+                clipPreviewText(book.rows[b.line - 1].text, snippet, sizeof(snippet));
+                scene.paintText(h, scene.child(n, "text"), snippet, 0);
+            }
         }
         return true;
     }
@@ -456,41 +617,118 @@ struct PanelController {
         const float step = logItem->h + (layout ? real(layout->data + 40) : 0.0f);
         if (!(step > 0.0f))
             return;
-        const int count = static_cast<int>(list->h / step);
+        const float topPad = 30.0f;
+        const float usableH = list->h > 54.0f ? (list->h - 54.0f) : list->h;
+        const int count = static_cast<int>(usableH / step);
         if (count < 1 || count > ScenarioPlayer::kLogSize)
             return;
         const int total = player.historyCount < ScenarioPlayer::kLogSize
                               ? static_cast<int>(player.historyCount)
                               : ScenarioPlayer::kLogSize;
+        const int end = total - historyTop;
+        const int first = end > count ? end - count : 0;
         if (e) {
+            if (logDragged) {
+                logDragged = false;
+                return;
+            }
+            for (int i = first; i < end; ++i) {
+                const Row *row =
+                    player.history[(player.historyCount - static_cast<u32>(total) + static_cast<u32>(i)) %
+                                   ScenarioPlayer::kLogSize];
+                if (!*row->voice || !player.audio)
+                    continue;
+                Node *n = logItem;
+                n->x = list->x + (list->w - n->w) * 0.5f;
+                n->y = list->y + topPad + (i - first) * step;
+                SceneGraph::layoutChildren(n);
+                Node *snd = scene.child(n, "sound");
+                if (snd && SceneGraph::hit(snd, e, 0)) {
+                    if (const AudioRef *clip = res.lookupAudio(row->voice))
+                        player.audio->playVoice(h, clip, true, 1.0f);
+                    return;
+                }
+            }
             if (SceneGraph::hit(list, e, 0)) {
-                if (e->y < list->y + list->h * 0.5f && historyTop + count < total)
-                    historyTop += count;
-                else if (historyTop > 0)
-                    historyTop -= count;
+                const int maxTop = total > count ? (total - count) : 0;
+                if (e->y < list->y + list->h * 0.5f) {
+                    historyTop = (historyTop + count < maxTop) ? (historyTop + count) : maxTop;
+                } else {
+                    historyTop = (historyTop > count) ? (historyTop - count) : 0;
+                }
             }
             return;
         }
-        const int end = total - historyTop;
-        const int first = end > count ? end - count : 0;
         for (int i = first; i < end; ++i) {
             const Row *row =
                 player.history[(player.historyCount - static_cast<u32>(total) + static_cast<u32>(i)) %
                                ScenarioPlayer::kLogSize];
             Node *n = logItem;
             n->x = list->x + (list->w - n->w) * 0.5f;
-            n->y = list->y + (i - first) * step;
+            n->y = list->y + topPad + (i - first) * step;
             SceneGraph::layoutChildren(n);
             scene.paintNode(gpu, res, n, 0);
-            Node *name = scene.child(n, "NameImage");
-            if (*row->a) {
-                const Ref *label = res.lookup(row->a, "speaker");
-                scene.paintNode(gpu, res, name, 0);
-                SceneGraph::paintText(h, scene.child(name, "name"),
-                                      (label && label->file) ? label->file : row->a, 0);
+            if (*row->voice) {
+                if (Node *snd = scene.child(n, "sound"))
+                    scene.paintNode(gpu, res, snd, 0);
             }
-            SceneGraph::paintText(h, scene.child(scene.child(n, "TextScale"), "text"), row->text, 0);
+            Node *name = scene.child(n, "NameImage");
+            const char *spk = *row->a ? row->a : ((*row->b && ocha_equal(row->layer, "<Off>")) ? row->b : nullptr);
+            if (spk) {
+                const Ref *label = res.lookup(spk, "speaker");
+                scene.paintNode(gpu, res, name, 0);
+                scene.paintText(h, scene.child(name, "name"),
+                                (label && label->file) ? label->file : spk, 0);
+            }
+            scene.paintText(h, scene.child(scene.child(n, "TextScale"), "text"), row->text, 0);
         }
+        // Paint subtle scrollbar indicator when backlog has scrollable history
+        if (total > count) {
+            if (Node *sb = scene.child(list, "Scrollbar")) {
+                const float trackX = sb->x + sb->w * 0.35f;
+                const float trackW = sb->w * 0.30f;
+                gpu.drawColorRect(trackX, sb->y, trackW, sb->h, 0x38ffffffu);
+                const float ratio = static_cast<float>(count) / static_cast<float>(total);
+                const float thumbH = (sb->h * ratio) < 36.0f ? 36.0f : (sb->h * ratio);
+                const int maxTop = total - count;
+                // historyTop == 0 is bottom (newest), maxTop is top (oldest)
+                const float frac = maxTop > 0 ? (1.0f - static_cast<float>(historyTop) / static_cast<float>(maxTop)) : 1.0f;
+                const float thumbY = sb->y + (sb->h - thumbH) * frac;
+                gpu.drawColorRect(trackX - 1.0f, thumbY, trackW + 2.0f, thumbH, 0xd8ffffffu);
+            }
+        }
+    }
+
+    int countSeenInGroup(const ScriptBook &book, u32 group) const noexcept {
+        int n = 0;
+        for (int i = 0; i < book.albumCount; ++i)
+            if (book.album[i].group == group && bank.seen[i])
+                ++n;
+        return n;
+    }
+
+    int nthSeenInGroup(const ScriptBook &book, u32 group, int nth) const noexcept {
+        int n = 0;
+        for (int i = 0; i < book.albumCount; ++i) {
+            if (book.album[i].group == group && bank.seen[i]) {
+                if (n == nth) return i;
+                ++n;
+            }
+        }
+        return -1;
+    }
+
+    void advanceViewer(ocha_session h, const ScriptBook &book) noexcept {
+        const int total = countSeenInGroup(book, viewGroup);
+        if (total > 1 && viewSubIndex + 1 < total) {
+            ++viewSubIndex;
+            const int next = nthSeenInGroup(book, viewGroup, viewSubIndex);
+            if (next >= 0) {
+                viewIndex = next;
+                return;
+            }
+        }
+        close(h);
     }
 
     void galleryPanel(ocha_session h, GpuRenderer &gpu, ResourceTable &res, const ScriptBook &book,
@@ -531,11 +769,13 @@ struct PanelController {
                     return;
                 }
                 if (!e) {
-                    scene.paintNode(gpu, res, category, j * step);
+                    const float tabAlpha = (j == page) ? 1.0f : 0.52f;
+                    scene.paintNode(gpu, res, category, j * step, tabAlpha);
                     if (Node *label = scene.child(category, "Text")) {
                         Node copy = *label;
                         copy.y += j * step;
-                        paintNumber(h, &copy, static_cast<u32>(j + 1));
+                        char buf[16]{};
+                        scene.paintText(h, &copy, formatUint(static_cast<u32>(j + 1), buf + sizeof(buf)), 0, tabAlpha);
                     }
                 }
             }
@@ -546,8 +786,11 @@ struct PanelController {
             Node *n = g.item;
             if (e && SceneGraph::hit(n, e, 0)) {
                 if (bank.seen[idx]) {
+                    viewGroup = book.album[idx].group;
+                    viewSubIndex = 0;
+                    const int first = nthSeenInGroup(book, viewGroup, 0);
+                    viewIndex = first >= 0 ? first : idx;
                     panel = Page::Viewer;
-                    viewIndex = idx;
                 } else {
                     ocha_notify(h, OCHA_NOTICE_MESSAGE, "尚未阅读到这张图");
                 }
@@ -555,8 +798,10 @@ struct PanelController {
             }
             if (!e) {
                 scene.paintNode(gpu, res, n, 0);
-                if (bank.seen[idx])
-                    res.drawImage(gpu, book.album[idx].picture, n->x, n->y, n->w, n->h);
+                if (bank.seen[idx]) {
+                    const Ref *preview = book.album[idx].thumb ? book.album[idx].thumb : book.album[idx].picture;
+                    res.drawImage(gpu, preview, n->x, n->y, n->w, n->h);
+                }
             }
         }
     }

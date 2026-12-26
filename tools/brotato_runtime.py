@@ -11,9 +11,9 @@ from pathlib import Path
 from zipfile import ZipFile
 
 if __package__:
-    from .android_env import LLVM, NDK, ROOT, SDK
+    from .android_env import LLVM, NDK, ROOT, SDK, wrap_compiler
 else:
-    from android_env import LLVM, NDK, ROOT, SDK
+    from android_env import LLVM, NDK, ROOT, SDK, wrap_compiler
 
 OUT = ROOT / "build/brotato"
 LIB = OUT / "lib/arm64-v8a"
@@ -90,10 +90,14 @@ def build_deps(use_ida):
         flags = ["-DBROTATO_IDA", "-I", OUT]
     print("Brotato clock and memory readers:", "Hex-Rays x64 -> C -> ARM64" if use_ida else "portable Android")
     name = "libbrotato_deps.so"
-    subprocess.run([LLVM / "clang.exe", "--target=aarch64-linux-android34", "-std=c11", "-O2",
-                    "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-Wl,--no-undefined", "-Wl,--strip-all",
-                    "-Wl,-z,max-page-size=16384,-z,relro,-z,now,-soname," + name,
-                    *flags, NATIVE / "deps.c", "-llog", "-o", LIB / name], check=True)
+    with tempfile.TemporaryDirectory(prefix=".deps-", dir=LIB) as temp:
+        obj = Path(temp) / "deps.o"
+        subprocess.run([*wrap_compiler(LLVM / "clang.exe"), "--target=aarch64-linux-android34", "-std=c11", "-O2",
+                        "-Wall", "-Wextra", "-Werror", "-fPIC", *flags, "-c", NATIVE / "deps.c", "-o", obj], check=True)
+        subprocess.run([LLVM / "clang.exe", "--target=aarch64-linux-android34", "-shared", "-fPIC",
+                        "-Wl,--no-undefined", "-Wl,--strip-all",
+                        "-Wl,-z,max-page-size=16384,-z,relro,-z,now,-soname," + name,
+                        obj, "-llog", "-o", LIB / name], check=True)
 
 
 def configure_engine():

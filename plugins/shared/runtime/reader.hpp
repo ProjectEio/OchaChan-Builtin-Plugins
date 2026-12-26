@@ -424,6 +424,8 @@ template <class VM, class Store = Resources, class Extension = void,
                 stage.drawColorRect(b.x, b.y, 5, b.h, 0xffd9c8ff);
             label(b.label, b.x + 6, b.y + (b.h - size * 1.16f) / 2, size, b.w - 12, white, true);
         }
+        if (count < OCHA_MAX_CONTROLS)
+            controls[count++] = stage.fillModeControl();
         ocha_ui(host, controls, count);
         if (stage.ready) {
             if constexpr (requires(Extension *ext) { ext->beforeSwap(); })
@@ -548,6 +550,10 @@ template <class VM, class Store = Resources, class Extension = void,
         }
     }
     int onConfig(ocha_session, ocha_event e) {
+        if (stage.handleFillConfig(e->action, e->value)) {
+            if (stage.ready) draw();
+            return 0;
+        }
         if (panel != Panel::Settings) return 0;
         if (e->action == Speed) saves.speed = unsigned(e->value);
         else if (e->action >= Volume && e->action < Volume + 3) {

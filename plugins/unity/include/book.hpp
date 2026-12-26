@@ -1,4 +1,5 @@
 #pragma once
+#include "anim.hpp"
 #include "resources.hpp"
 
 namespace ocha::unity {
@@ -9,6 +10,7 @@ struct Row {
     const char *b = "";
     const char *layer = "";
     const char *arg4 = "";
+    const char *arg5 = "";
     const char *arg6 = "";
     const char *waitType = "";
     const char *text = "";
@@ -19,12 +21,14 @@ struct Row {
 struct AlbumEntry {
     u32 group = 0;
     const Ref *picture = nullptr;
+    const Ref *thumb = nullptr;
 };
 
 struct Columns {
-    u32 arg1 = 64, arg2 = 64, arg3 = 64, arg4 = 64, arg6 = 64, waitType = 64;
+    u32 arg1 = 64, arg2 = 64, arg3 = 64, arg4 = 64, arg5 = 64, arg6 = 64, waitType = 64;
     u32 text = 64, language = 64, voice = 64, window = 64;
-    u32 file = 64, type = 64, x = 64, y = 64, pattern = 64, speaker = 64, thumb = 64, volume = 64;
+    u32 file = 64, type = 64, x = 64, y = 64, scale = 64, scaleX = 64, order = 64;
+    u32 pattern = 64, speaker = 64, thumb = 64, volume = 64;
 
     static u32 find(char **header, u32 n, const char *name) noexcept {
         for (u32 i = 0; i < n; ++i)
@@ -38,6 +42,7 @@ struct Columns {
         arg2 = find(header, n, "Arg2");
         arg3 = find(header, n, "Arg3");
         arg4 = find(header, n, "Arg4");
+        arg5 = find(header, n, "Arg5");
         arg6 = find(header, n, "Arg6");
         waitType = find(header, n, "WaitType");
         text = find(header, n, "Text");
@@ -48,6 +53,9 @@ struct Columns {
         type = find(header, n, "Type");
         x = find(header, n, "X");
         y = find(header, n, "Y");
+        scale = find(header, n, "Scale");
+        scaleX = find(header, n, "ScaleX");
+        order = find(header, n, "Order");
         pattern = find(header, n, "Pattern");
         speaker = find(header, n, "NameText");
         thumb = find(header, n, "Thumbnail");
@@ -95,8 +103,11 @@ struct ScriptBook {
     }
 
     void applySetting(ResourceTable &res, Grid kind, char **cells, const Columns &c) noexcept {
-        if (kind == Grid::Texture && c.x != 64)
-            res.aliasImage(cells[0], "", cells[c.file], 0);
+        if (kind == Grid::Texture && c.x != 64) {
+            const float sc = c.scale != 64 ? parseFloat(cells[c.scale], 1.0f) : 1.0f;
+            res.aliasImage(cells[0], "", cells[c.file], parseInt(cells[c.x]), parseInt(cells[c.y]),
+                           sc);
+        }
         if (kind == Grid::Texture && c.x == 64 && c.file != 64 && *cells[0] && *cells[c.file]) {
             if (Ref *r = res.add(cells[0], "sound")) {
                 r->file = cells[c.file];
@@ -107,6 +118,9 @@ struct ScriptBook {
             albumCount < kAlbumSize) {
             if (const Ref *pic = res.lookup(cells[0], "")) {
                 album[albumCount].group = keyHash(cells[c.thumb]);
+                album[albumCount].thumb =
+                    res.slot(ResourceTable::stemHash(cells[c.thumb], ocha_len(cells[c.thumb])),
+                             keyHash("texture"), false);
                 album[albumCount++].picture = pic;
             }
         }
@@ -121,12 +135,21 @@ struct ScriptBook {
                 if (Ref *alias = res.add(character, "speaker"))
                     alias->file = (label && label->file) ? label->file : cells[c.speaker];
             }
-            if (character && *cells[c.file])
-                res.aliasImage(character, cells[c.pattern], cells[c.file], parseInt(cells[c.y]));
+            if (character && *cells[c.file]) {
+                const float sc = c.scale != 64 ? parseFloat(cells[c.scale], 1.0f) : 1.0f;
+                res.aliasImage(character, cells[c.pattern], cells[c.file], parseInt(cells[c.x]),
+                               parseInt(cells[c.y]), sc);
+            }
         }
-        if (kind == Grid::Layer && ocha_equal(cells[c.type], "Character")) {
-            if (Ref *r = res.add(cells[0], "layer"))
-                r->lo = static_cast<u32>(parseInt(cells[c.x]));
+        if (kind == Grid::Layer && (ocha_equal(cells[c.type], "Character") || ocha_equal(cells[c.type], "Bg"))) {
+            if (Ref *r = res.add(cells[0], "layer")) {
+                r->x = parseInt(cells[c.x]);
+                r->y = parseInt(cells[c.y]);
+                r->lo = static_cast<u32>(r->x);
+                r->order = c.order != 64 ? parseInt(cells[c.order]) : 0;
+                const float sc = c.scaleX != 64 ? parseFloat(cells[c.scaleX], 1.0f) : 1.0f;
+                r->scale = sc > 0.0f ? sc : 1.0f;
+            }
         }
     }
 
@@ -186,6 +209,7 @@ struct ScriptBook {
                 r.b = cells[cols.arg2];
                 r.layer = cells[cols.arg3];
                 r.arg4 = cells[cols.arg4];
+                r.arg5 = cells[cols.arg5];
                 r.arg6 = cells[cols.arg6];
                 r.waitType = cells[cols.waitType];
                 r.text = *cells[cols.language] ? cells[cols.language] : cells[cols.text];

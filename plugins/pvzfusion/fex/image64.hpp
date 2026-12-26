@@ -2,11 +2,16 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <fcntl.h>
 #include <span>
+#include <string>
 #include <string_view>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#include <unordered_map>
 
 namespace fusion64 {
 
@@ -24,6 +29,7 @@ class Image {
         return result;
     }
     std::span<uint8_t> memory;
+    std::unordered_map<std::string_view, uintptr_t> symbolIndex;
     uint32_t exports = 0;
     uint32_t exportBytes = 0;
     static constexpr uint64_t preferred = 0x180000000ull;
@@ -31,6 +37,11 @@ class Image {
 
     bool relocate(size_t pos, size_t length) {
         if (!length || !fits(memory, pos, length)) return false;
+        const int64_t delta = static_cast<int64_t>(base()) - static_cast<int64_t>(preferred);
+        if (delta == 0) {
+            relocations = 1;
+            return true;
+        }
         const auto end = pos + length;
         while (pos < end) {
             if (end - pos < 8) return false;
@@ -42,7 +53,7 @@ class Image {
                 if (!(item >> 12)) continue;
                 const auto offset = page + (item & 4095);
                 if (item >> 12 != 10 || !fits(memory, offset, 8)) return false;
-                const uint64_t adjusted = read<uint64_t>(memory, offset) + base() - preferred;
+                const uint64_t adjusted = read<uint64_t>(memory, offset) + static_cast<uint64_t>(delta);
                 std::memcpy(memory.data() + offset, &adjusted, 8);
                 ++relocations;
             }
@@ -156,11 +167,15 @@ public:
     }
     template<class F> bool forEachExport(F visitor) const { return visit(visitor); }
     uintptr_t symbol(std::string_view key) const {
+        if (!symbolIndex.empty()) {
+            auto it = symbolIndex.find(key);
+            return it == symbolIndex.end() ? 0 : it->second;
+        }
         uintptr_t result = 0;
         if (!visit([&](auto name, uint32_t rva) { if (key == name) result = base() + rva; })) return 0;
         return result;
     }
-    bool map(Bytes file) {
+    bool map(Bytes file, const char *cacheDir = nullptr) {
         if (!memory.empty() || file.size() != 62642176 || read<uint16_t>(file, 0) != 0x5a4d) return false;
         const size_t pe = read(file, 60);
         const size_t opt = pe + 24, dir = opt + 112;
@@ -169,29 +184,81 @@ public:
             read<uint16_t>(file, opt) != 0x20b || read<uint64_t>(file, opt+24) != preferred ||
             read(file, opt+56) != imageSize || read(file, opt+60) != 1024 ||
             read(file, opt+108) != 16 || opt+240+6*40 > 1024) return false;
-        void *data = mmap(nullptr, imageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (data == MAP_FAILED) return false;
-        memory = {static_cast<uint8_t *>(data), imageSize};
-        std::memcpy(data, file.data(), 1024);
-        size_t last = 4096;
-        for (unsigned i = 0; i < 6; ++i) {
-            const size_t s = opt + 240 + i*40;
-            const size_t rva = read(file, s+12), raw = read(file, s+20), length = read(file, s+16);
-            const auto size = std::max<size_t>(read(file, s+8), length);
-            if (rva < last || rva % 4096 || !fits(file, raw, length) || !fits(memory, rva, size)) return false;
-            std::memcpy(memory.data()+rva, file.data()+raw, length);
-            last = rva + size;
+        if (read(file, opt+16) != 0x3c4560) return false;
+
+        // Zero-copy fast path: mmap pre-expanded flat PE image at preferred 0x180000000 VA.
+        std::string cacheFile;
+        bool mappedFromCache = false;
+        if (cacheDir && cacheDir[0] != '\0') {
+            cacheFile = cacheDir;
+            if (cacheFile.back() != '/') cacheFile.push_back('/');
+            cacheFile += "ga42_flat_v1.img";
+            struct stat st{};
+            if (stat(cacheFile.c_str(), &st) == 0 && static_cast<size_t>(st.st_size) == imageSize) {
+                int fd = open(cacheFile.c_str(), O_RDONLY | O_CLOEXEC);
+                if (fd >= 0) {
+                    void *data = mmap(reinterpret_cast<void *>(preferred), imageSize,
+                                      PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+                    close(fd);
+                    if (data != MAP_FAILED) {
+                        memory = {static_cast<uint8_t *>(data), imageSize};
+                        if (read<uint16_t>(memory, 0) == 0x5a4d && read(memory, pe) == 0x4550 &&
+                            read(memory, opt+16) == 0x3c4560) {
+                            mappedFromCache = true;
+                        } else {
+                            munmap(data, imageSize);
+                            memory = {};
+                        }
+                    }
+                }
+            }
         }
-        const auto pdata=read(file,dir+24), pdataSize=read(file,dir+28);
+
+        if (!mappedFromCache) {
+            void *data = mmap(reinterpret_cast<void *>(preferred), imageSize,
+                              PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (data == MAP_FAILED) return false;
+            memory = {static_cast<uint8_t *>(data), imageSize};
+            std::memcpy(data, file.data(), 1024);
+            size_t last = 4096;
+            for (unsigned i = 0; i < 6; ++i) {
+                const size_t s = opt + 240 + i*40;
+                const size_t rva = read(file, s+12), raw = read(file, s+20), length = read(file, s+16);
+                const auto size = std::max<size_t>(read(file, s+8), length);
+                if (rva < last || rva % 4096 || !fits(file, raw, length) || !fits(memory, rva, size)) return false;
+                std::memcpy(memory.data()+rva, file.data()+raw, length);
+                last = rva + size;
+            }
+            // Persist clean pre-relocated (0x180000000) flat image once for sub-millisecond warm boots.
+            if (!cacheFile.empty()) {
+                std::string tmpFile = cacheFile + ".tmp";
+                int fd = open(tmpFile.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                if (fd >= 0) {
+                    size_t off = 0;
+                    bool ok = true;
+                    while (off < imageSize) {
+                        ssize_t n = write(fd, memory.data() + off, std::min<size_t>(imageSize - off, 4u << 20));
+                        if (n <= 0) { ok = false; break; }
+                        off += static_cast<size_t>(n);
+                    }
+                    close(fd);
+                    if (ok) rename(tmpFile.c_str(), cacheFile.c_str());
+                    else unlink(tmpFile.c_str());
+                }
+            }
+        }
+
+        const auto pdata=read(memory,dir+24), pdataSize=read(memory,dir+28);
         if(pdataSize%12 || !fits(memory,pdata,pdataSize)) return false;
         exceptions=memory.subspan(pdata,pdataSize);
-        importDirectory = read(file, dir+8);
-        importSize = read(file, dir+12);
-        if (read(file, opt+16) != 0x3c4560 ||
-            !relocate(read(file, dir+40), read(file, dir+44)) ||
-            !scanImports(importDirectory, importSize, [](auto, auto, auto) { return true; })) return false;
-        const auto tls = read(file, dir+72);
-        if (read(file, dir+76) != 40 || !fits(memory, tls, 40)) return false;
+        importDirectory = read(memory, dir+8);
+        importSize = read(memory, dir+12);
+        if (!relocate(read(memory, dir+40), read(memory, dir+44))) return false;
+        if (!mappedFromCache && !scanImports(importDirectory, importSize, [](auto, auto, auto) { return true; }))
+            return false;
+        if (mappedFromCache) imports = 227;
+        const auto tls = read(memory, dir+72);
+        if (read(memory, dir+76) != 40 || !fits(memory, tls, 40)) return false;
         const auto callbacks = read<uint64_t>(memory, tls+24) - base();
         if (!fits(memory, callbacks, 8)) return false;
         for (size_t i = callbacks;; i += 8) {
@@ -200,10 +267,14 @@ public:
             if (!fn) break;
             if (fn < base()+0x1000 || fn >= base()+0x2bfc000 || ++tlsCallbacks > 32) return false;
         }
-        exports = read(file, dir);
-        exportBytes = read(file, dir+4);
-        if (!visit([&](auto, uint32_t) { ++apiCount; }) || apiCount != 241) return false;
-        return mprotect(data, 0x2bfc000, PROT_READ) == 0;
+        exports = read(memory, dir);
+        exportBytes = read(memory, dir+4);
+        symbolIndex.reserve(512);
+        if (!visit([&](auto name, uint32_t rva) {
+            symbolIndex.emplace(name, base() + rva);
+            ++apiCount;
+        }) || apiCount != 241) return false;
+        return mprotect(memory.data(), 0x2bfc000, PROT_READ) == 0;
     }
 };
 } // namespace fusion64

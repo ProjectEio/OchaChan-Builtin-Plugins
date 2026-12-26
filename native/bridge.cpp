@@ -285,10 +285,11 @@ struct Session : enable_shared_from_this<Session> {
 void query(string_view op, const string &code, const string &root, const string &active,
            FrameBuffer &out) {
     if (op == "inspect") return writeTlv(out, TlvText, Engine::inspectPlugin(root));
-    if (op != "catalog_selected" && op != "index_selected" && op != "formats")
+    if (op != "catalog_selected" && op != "index_selected" && op != "formats" && op != "configs")
         throw runtime_error("未知控制指令 " + string(op));
     Engine engine(code, &active);
     if (op == "formats") return engine.writeFormatsTlv(out);
+    if (op == "configs") return engine.writeConfigsTlv(out);
     writeTlv(out, TlvText, op == "catalog_selected" ? engine.catalog() : engine.analyze(root, false));
 }
 } // namespace

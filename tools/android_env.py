@@ -13,8 +13,23 @@ def ccache_path():
     return shutil.which("ccache")
 
 
-def wrap_compiler(compiler):
+def configure_ccache():
+    """Configure stable cache keys for every compiler subprocess in this build."""
     cache = ccache_path()
+    if cache:
+        # Keep cache entries reusable when the build is repeated in a new temp
+        # directory. User-provided values still take precedence.
+        os.environ.setdefault("CCACHE_BASEDIR", str(ROOT))
+        os.environ.setdefault("CCACHE_NOHASHDIR", "true")
+        os.environ.setdefault("CCACHE_COMPRESS", "true")
+    return cache
+
+
+configure_ccache()
+
+
+def wrap_compiler(compiler):
+    cache = configure_ccache()
     return (cache, compiler) if cache else (compiler,)
 
 

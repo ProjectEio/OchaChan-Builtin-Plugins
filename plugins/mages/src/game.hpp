@@ -661,7 +661,7 @@ struct Game : Reader<Player, Book, Game, StorySaves> {
                 return true;
             }
             ocha_ui(host, {ocha_button(ToggleFilm, cinema.paused ? "继续播放" : "暂停"),
-                           ocha_button(SkipFilm, "跳过视频")});
+                           ocha_button(SkipFilm, "跳过视频"), stage.fillModeControl()});
             ocha_request_frames(host, !inBackground && !cinema.paused);
             return true;
         }

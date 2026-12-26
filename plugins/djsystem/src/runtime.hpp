@@ -310,6 +310,10 @@ struct Runtime : Interface {
         return 0;
     }
     int onConfig(ocha_session,ocha_event e){
+        if(output.gpu.handleFillConfig(e->action,e->value)){
+            if(output.attached)render();
+            return 0;
+        }
         if(!paused && panel==Panel::Menu && e->action>=MusicLevel &&
            e->action<=EffectsLevel && u32(e->value)<=100){
             saved.levels[e->action-MusicLevel]=unsigned(e->value);

@@ -8,21 +8,29 @@
 
 static std::atomic<void *> runtime;
 extern "C" JNIEXPORT jboolean JNICALL
-Java_dev_ocha_FusionActivity_prepare(JNIEnv *env,jclass cls,jstring path,jstring data,jobject snapshot) {
+Java_dev_ocha_FusionActivity_prepare(JNIEnv *env,jclass cls,jstring path,jstring data,jstring cacheDir,jobject snapshot) {
     if (!path || runtime.load()) return JNI_FALSE;
     const char *file=env->GetStringUTFChars(path,nullptr);
     if(!file) return JNI_FALSE;
-    void *guest=dlopen(file, RTLD_NOW | RTLD_LOCAL);
+    void *guest=dlopen(file, RTLD_LAZY | RTLD_LOCAL);
     env->ReleaseStringUTFChars(path,file);
     if(!guest) {
         __android_log_print(ANDROID_LOG_ERROR,"Fusion64","Cannot open plugin: %s",dlerror());
         return JNI_FALSE;
     }
-    using Begin=jboolean (*)(JNIEnv *,jclass,jstring,jobject);
+    using Begin=jboolean (*)(JNIEnv *,jclass,jstring,jstring,jobject);
     auto begin=reinterpret_cast<Begin>(dlsym(guest,"pvzfusion_player_begin"));
-    if (!begin || !begin(env,cls,data,snapshot)) { dlclose(guest); return JNI_FALSE; }
+    if (!begin || !begin(env,cls,data,cacheDir,snapshot)) { dlclose(guest); return JNI_FALSE; }
     runtime.store(guest,std::memory_order_release);
     return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_ocha_FusionActivity_flush(JNIEnv *,jclass) {
+    auto *handle=runtime.load(std::memory_order_acquire);
+    if(!handle) return;
+    static auto fn=reinterpret_cast<void (*)()>(dlsym(handle,"pvzfusion_player_flush"));
+    if(fn) fn();
 }
 
 extern "C" JNIEXPORT jint JNICALL

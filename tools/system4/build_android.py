@@ -12,12 +12,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 if __package__ == "tools.system4":
-    from ..android_env import LLVM, NDK, SDK, wrap_compiler
+    from ..android_env import LLVM, NDK, SDK, ccache_path, wrap_compiler
 else:
-    from android_env import LLVM, NDK, SDK, wrap_compiler
+    from android_env import LLVM, NDK, SDK, ccache_path, wrap_compiler
 
 HERE = Path(__file__).resolve().parent
-MSYS = Path(os.getenv("MSYS2_ROOT") or SDK.parent / "msys2") / "usr/bin"
+MSYS_ROOT = os.getenv("MSYS2_ROOT") or (SDK.parent / "msys2" if SDK else "msys2")
+MSYS = Path(MSYS_ROOT) / "usr/bin"
 SOURCES = json.loads((HERE / "sources.json").read_text())
 TARGET = "--target=aarch64-linux-android26"
 
@@ -83,6 +84,10 @@ def configure(work, env, name):
                 "CMAKE_INSTALL_LIBDIR": "lib", "CMAKE_POLICY_DEFAULT_CMP0057": "NEW",
                 "CMAKE_C_FLAGS": "-fvisibility=hidden -ffunction-sections -fdata-sections",
             }
+            if cache := ccache_path():
+                launcher = Path(cache).as_posix()
+                opts["CMAKE_C_COMPILER_LAUNCHER"] = launcher
+                opts["CMAKE_CXX_COMPILER_LAUNCHER"] = launcher
             if name == "freetype":
                 opts.update(FT_DISABLE_PNG="ON", FT_DISABLE_HARFBUZZ="ON",
                             FT_DISABLE_BROTLI="ON", FT_DISABLE_BZIP2="ON")
@@ -116,6 +121,8 @@ def dependencies(root):
     env = os.environ.copy()
     env["ANDROID_NDK_HOME"] = NDK.as_posix()
     env.setdefault("HOST_CLANG", shutil.which("clang") or "clang")
+    if cache := ccache_path():
+        env["OCHA_CCACHE"] = Path(cache).as_posix()
     env["PATH"] = os.pathsep.join((str(SDK / "cmake/3.22.1/bin"), str(MSYS), env["PATH"]))
     with ThreadPoolExecutor(6) as pool:
         list(pool.map(lambda name: unpack(cache, work, name), SOURCES))

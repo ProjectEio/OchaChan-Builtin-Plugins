@@ -3,8 +3,14 @@ export PATH=/usr/bin
 
 stage="$PWD/stage"
 export PATH="$(cygpath -u "$ANDROID_NDK_HOME")/toolchains/llvm/prebuilt/windows-x86_64/bin:/usr/bin"
-export CC='clang --target=aarch64-linux-android26'
-export CXX='clang++ --target=aarch64-linux-android26'
+ccache_bin="${OCHA_CCACHE:-}"
+if [ -n "$ccache_bin" ]; then
+ ccache_bin="$(cygpath -u "$ccache_bin" 2>/dev/null || printf '%s' "$ccache_bin")"
+fi
+prefix=""
+if [ -n "$ccache_bin" ]; then prefix="$ccache_bin "; fi
+export CC="${prefix}clang --target=aarch64-linux-android26"
+export CXX="${prefix}clang++ --target=aarch64-linux-android26"
 export LD=ld.lld AR=llvm-ar RANLIB=llvm-ranlib STRIP=llvm-strip NM=llvm-nm
 mkdir -p "out-$1"; cd "out-$1"
 case "$1" in

@@ -3,13 +3,16 @@ import argparse
 import hashlib
 import io
 import subprocess
+import tempfile
 import urllib.request
 from pathlib import Path
 from zipfile import ZipFile
 
 if __package__:
+    from .android_env import wrap_compiler
     from .system4_runtime import put
 else:
+    from android_env import wrap_compiler
     from system4_runtime import put
 
 CACHE = Path(__file__).resolve().parents[1] / "build/native-ports"
@@ -124,11 +127,21 @@ def compile_core(name, platform, offline):
         dirs = [Path("src") / part for part in ("io", "libretro", "vm")]
         flags += ["-Isrc", "-Isrc/lua"] + ["-I" + str(folder) for folder in dirs]
         sources = [file.relative_to(target) for file in (target / "src/lua").glob("*.c")]
-        subprocess.run(["clang", *flags, "-c", *sources], cwd=target, check=True)
         cpp = [file.relative_to(target) for part in dirs for file in (target / part).glob("*.cpp")]
-        subprocess.run(["clang++", *flags, "-std=c++17", "-Dssize_t=ptrdiff_t", "-shared",
-                        *cpp, *[file.with_suffix(".o").name for file in sources], "-o", out],
-                       cwd=target, check=True)
+        with tempfile.TemporaryDirectory(prefix=".objects-", dir=target) as temp:
+            temp = Path(temp)
+            objects = []
+            for index, source in enumerate(sources):
+                obj = temp / f"{index}-{source.stem}.o"
+                subprocess.run([*wrap_compiler("clang"), *flags, "-c", source, "-o", obj],
+                               cwd=target, check=True)
+                objects.append(obj)
+            for index, source in enumerate(cpp, len(objects)):
+                obj = temp / f"{index}-{source.stem}.o"
+                subprocess.run([*wrap_compiler("clang++"), *flags, "-std=c++17", "-Dssize_t=ptrdiff_t",
+                                "-c", source, "-o", obj], cwd=target, check=True)
+                objects.append(obj)
+            subprocess.run(["clang++", "-shared", *objects, "-o", out], cwd=target, check=True)
     put(stamp, key.encode())
     return out.read_bytes()
 

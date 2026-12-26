@@ -74,10 +74,11 @@ struct Stage : Screen {
                     break;
                 }
 #ifdef __ANDROID__
+            const u32 rw = renderWidth(), rh = renderHeight();
             glEnable(GL_SCISSOR_TEST);
-            glScissor(int((42 + offsetX) * surfaceW / 1280),
-                      int((60 - offsetY) * surfaceH / 720), 164 * surfaceW / 1280,
-                      160 * surfaceH / 720);
+            glScissor(int((42 + offsetX) * rw / 1280),
+                      int((60 - offsetY) * rh / 720), 164 * rw / 1280,
+                      160 * rh / 720);
 #endif
         } else {
             for (auto &o : top)
@@ -207,14 +208,15 @@ struct Stage : Screen {
     bool captureScene(const Resources &arc, const auto &p, const Scene &before, u64 previousTime) {
         // Snapshot the entire outgoing composition once. Keep the old actors,
         // overlays and alpha masks together without a GPU-to-CPU readback.
-        if (!captured && u64(surfaceW) * surfaceH <= (8u << 20)) {
+        const u32 rw = renderWidth(), rh = renderHeight();
+        if (!captured && u64(rw) * rh <= (8u << 20)) {
             compose(arc, p, before, before, before.duration(), previousTime);
             if (!snapshot)
                 glGenTextures(1, &snapshot);
             glBindTexture(GL_TEXTURE_2D, snapshot);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, surfaceW, surfaceH, 0);
+            glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, rw, rh, 0);
             captured = snapshot && glGetError() == GL_NO_ERROR;
         }
         return captured;

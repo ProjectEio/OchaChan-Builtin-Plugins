@@ -611,9 +611,12 @@ struct Game : Reader<Player, Archive, Game, Saves, Mixer, Display> {
             ocha_request_frames(host,
                                 !inBackground && (!player.inputWait || fade < 1 ||
                                             player.sprites.remaining() > 0 || player.scheduled()));
-            OchaControl button = player.inputWait ? ocha_button(OCHA_ACT_CONFIRM, "点击继续")
-                                                  : ocha_button(OCHA_ACT_SKIP, "跳过等待");
-            ocha_ui(host, &button, 1);
+            OchaControl controls[] = {
+                player.inputWait ? ocha_button(OCHA_ACT_CONFIRM, "点击继续")
+                                 : ocha_button(OCHA_ACT_SKIP, "跳过等待"),
+                stage.fillModeControl(),
+            };
+            ocha_ui(host, controls, 2);
             sound.update(host, stage.ready);
             return true;
         }
@@ -639,8 +642,8 @@ struct Game : Reader<Player, Archive, Game, Saves, Mixer, Display> {
                 return customFrame(0, playing);
         }
         ocha_request_frames(host, !inBackground);
-        OchaControl button = ocha_button(OCHA_ACT_SKIP, "跳过影片");
-        ocha_ui(host, &button, 1);
+        OchaControl controls[] = {ocha_button(OCHA_ACT_SKIP, "跳过影片"), stage.fillModeControl()};
+        ocha_ui(host, controls, 2);
         sound.update(host, stage.ready);
         if (!film.output.update(film, stage.ready && !inBackground))
             message("无法打开或写入影片音频设备");
@@ -684,7 +687,7 @@ struct Game : Reader<Player, Archive, Game, Saves, Mixer, Display> {
         if (name.empty())
             return true;
 #if defined(__ANDROID__) || defined(OCHA_TEST_PBUFFER)
-        int w = stage.surfaceW, h = stage.surfaceH;
+        int w = stage.renderWidth(), h = stage.renderHeight();
         auto x = [&](float v) { return int(roundf(clamp(v, 0.f, 1280.f) * w / 1280.f)); };
         auto y = [&](float v) { return int(roundf(clamp(v, 0.f, 720.f) * h / 720.f)); };
         int l = x(button.x), r = x(button.x + button.w);

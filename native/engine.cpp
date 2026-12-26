@@ -178,6 +178,15 @@ struct Module {
     vector<pair<string, string>> formats;
 
     vector<detection::Detector> detectors;
+    struct RegisteredConfig {
+        unsigned scope = 0;
+        int slot = OCHA_UI_SLOT_ENGINE;
+        int kind = 0, id = 0, value = 0, min = 0, max = 0, step = 1;
+        string label;
+        vector<string> options;
+    };
+    vector<RegisteredConfig> configs;
+
     static int addDetector(void *context, const OchaDetector *rule) {
         auto &m = *static_cast<Module *>(context);
         if (!ocha_valid_detector(rule) || m.detectors.size() >= OCHA_MAX_FORMATS) return -1;
@@ -187,6 +196,51 @@ struct Module {
             if (find(m.formats.begin(), m.formats.end(), hint) == m.formats.end())
                 m.formats.push_back(std::move(hint));
         }
+        return 0;
+    }
+
+    static int addConfig(void *context, unsigned scope, int slot, const OchaControl *item) {
+        auto &m = *static_cast<Module *>(context);
+        if (!item || m.configs.size() >= OCHA_MAX_CONTROLS) return -1;
+        if ((scope & (OCHA_UI_SCOPE_GLOBAL | OCHA_UI_SCOPE_CONTAINER)) == 0) return -1;
+        if (item->id <= 0 || !item->label || !*item->label || strlen(item->label) > 1024) return -1;
+        if (any_of(m.configs.begin(), m.configs.end(),
+                   [id = item->id](const auto &c) { return c.id == id; }))
+            return -1;
+        RegisteredConfig cfg{};
+        cfg.scope = scope & (OCHA_UI_SCOPE_GLOBAL | OCHA_UI_SCOPE_CONTAINER);
+        cfg.slot = slot;
+        cfg.kind = item->kind;
+        cfg.id = item->id;
+        cfg.value = item->value;
+        cfg.min = item->min;
+        cfg.max = item->max;
+        cfg.step = item->step;
+        cfg.label = item->label;
+        switch (item->kind) {
+        case OCHA_TOGGLE:
+            if (item->count || item->min != 0 || item->max != 1 || item->step != 1) return -1;
+            if (item->value < 0 || item->value > 1) return -1;
+            break;
+        case OCHA_SLIDER:
+            if (item->count || item->min >= item->max || item->step <= 0) return -1;
+            if (item->value < item->min || item->value > item->max) return -1;
+            break;
+        case OCHA_SELECT:
+            if (!item->options || !item->count || item->count > OCHA_MAX_CONTROLS ||
+                item->min != 0 || item->max != int(item->count) - 1 || item->step != 1)
+                return -1;
+            if (item->value < 0 || item->value >= int(item->count)) return -1;
+            cfg.options.reserve(item->count);
+            for (unsigned i = 0; i < item->count; ++i) {
+                if (!item->options[i] || strlen(item->options[i]) > 512) return -1;
+                cfg.options.emplace_back(item->options[i]);
+            }
+            break;
+        default:
+            return -1;
+        }
+        m.configs.push_back(std::move(cfg));
         return 0;
     }
 
@@ -212,7 +266,7 @@ struct Module {
         binary.load(soPath);
         auto init = binary.symbolAs<OchaModuleInit>("ocha_module_register");
         require(init != nullptr, soPath + " 缺少插件注册入口 ocha_module_register");
-        const OchaModuleEnv env{OCHA_ABI, sizeof(OchaModuleEnv), this, addDetector};
+        const OchaModuleEnv env{OCHA_ABI, sizeof(OchaModuleEnv), this, addDetector, addConfig};
         if (init(&env, &api) != 0) throw runtime_error(soPath + " 注册失败");
         require(ocha_valid_exports(&api) && api.id,
                 "插件 ABI 版本不匹配 (需要 v" + to_string(OCHA_ABI) + ") " + soPath);
@@ -917,6 +971,34 @@ void Engine::writeFormatsTlv(FrameBuffer &out) const {
         }
     }
     if (out.length - start > UINT32_MAX) throw length_error("oversize format list");
+    const auto size = static_cast<uint32_t>(out.length - start);
+    std::memcpy(out.data + start - sizeof(size), &size, sizeof(size));
+}
+
+void Engine::writeConfigsTlv(FrameBuffer &out) const {
+    uint32_t total = 0;
+    for (const auto &m : modules) total += static_cast<uint32_t>(m->configs.size());
+
+    writeTlv(out, TlvConfigs, {});
+    const size_t start = out.length;
+    out.number(total);
+    for (const auto &m : modules) {
+        for (const auto &c : m->configs) {
+            out.text(m->id);
+            out.integer(c.id);
+            out.number(c.scope);
+            out.integer(c.slot);
+            out.integer(c.kind);
+            out.text(c.label);
+            out.integer(c.value);
+            out.integer(c.min);
+            out.integer(c.max);
+            out.integer(c.step);
+            out.number(static_cast<uint32_t>(c.options.size()));
+            for (const auto &opt : c.options) out.text(opt);
+        }
+    }
+    if (out.length - start > UINT32_MAX) throw length_error("oversize config list");
     const auto size = static_cast<uint32_t>(out.length - start);
     std::memcpy(out.data + start - sizeof(size), &size, sizeof(size));
 }

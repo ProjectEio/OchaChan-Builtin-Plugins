@@ -126,14 +126,21 @@ inline u32 withAlpha(u32 rgb, float alpha) noexcept {
 
 struct Crossfade {
     const Ref *prev = nullptr;
+    float prevX = 0.0f;
+    float prevY = 0.0f;
+    float prevScale = 1.0f;
     float elapsed = 0.0f;
     float duration = 0.0f;
 
     bool active() const noexcept { return duration > 0.0f && elapsed < duration && prev != nullptr; }
 
-    void start(const Ref *oldRef, float dur) noexcept {
+    void start(const Ref *oldRef, float dur, float px = 0.0f, float py = 0.0f,
+               float ps = 1.0f) noexcept {
         if (dur > 0.0f && oldRef) {
             prev = oldRef;
+            prevX = px;
+            prevY = py;
+            prevScale = ps > 0.0f ? ps : 1.0f;
             elapsed = 0.0f;
             duration = dur;
         } else {
@@ -171,13 +178,15 @@ struct ScreenFade {
     float elapsed = 0.0f;
     float duration = 0.0f;
     float currentAlpha = 0.0f;
+    int blinds = 0;
 
     bool active() const noexcept { return duration > 0.0f && elapsed < duration; }
 
-    void start(bool fadeOut, u32 colorRgb, float dur) noexcept {
+    void start(bool fadeOut, u32 colorRgb, float dur, int blindCount = 0) noexcept {
         rgb = colorRgb & 0x00ffffffu;
         fromAlpha = fadeOut ? 0.0f : 1.0f;
         toAlpha = fadeOut ? 1.0f : 0.0f;
+        blinds = blindCount;
         if (dur <= 0.0f) {
             duration = 0.0f;
             elapsed = 0.0f;
@@ -219,10 +228,11 @@ struct ShakeEffect {
     float duration = 0.0f;
     float offsetX = 0.0f;
     float offsetY = 0.0f;
+    bool punch = false;
 
     bool active() const noexcept { return duration > 0.0f && elapsed < duration; }
 
-    void start(float ax, float ay, float dur) noexcept {
+    void start(float ax, float ay, float dur, bool isPunch = false) noexcept {
         if (dur <= 0.0f || (ax == 0.0f && ay == 0.0f)) {
             settle();
             return;
@@ -232,6 +242,7 @@ struct ShakeEffect {
         elapsed = 0.0f;
         duration = dur;
         offsetX = offsetY = 0.0f;
+        punch = isPunch;
     }
 
     void step(float dt) noexcept {
@@ -243,15 +254,22 @@ struct ShakeEffect {
             return;
         }
         const float u = elapsed / duration;
-        const float decay = (1.0f - u) * (1.0f - u);
-        const float wave = std::sin(u * 28.2743339f); // ~4.5 full cycles
-        offsetX = ampX * decay * wave;
-        offsetY = ampY * decay * std::sin(u * 31.4159265f);
+        if (punch) {
+            // Real Utage iTween.punch(amplitude, u): single crisp damped spring impulse + gentle settle.
+            const float spring = std::pow(2.0f, -10.0f * u) * std::sin(u * (6.2831853f / 0.3f));
+            offsetX = ampX * spring;
+            offsetY = ampY * spring;
+        } else {
+            const float decay = (1.0f - u) * (1.0f - u);
+            offsetX = ampX * decay * std::sin(u * 25.1327412f);
+            offsetY = ampY * decay * std::sin(u * 28.2743339f);
+        }
     }
 
     void settle() noexcept {
         elapsed = duration = 0.0f;
         offsetX = offsetY = 0.0f;
+        punch = false;
     }
 };
 
@@ -263,75 +281,91 @@ struct ActorMotion {
     float fromX = 0.0f, toX = 0.0f;
     float fromY = 0.0f, toY = 0.0f;
     float fromA = 1.0f, toA = 1.0f;
-    float elapsed = 0.0f;
-    float duration = 0.0f;
-    Ease ease = Ease::OutQuad;
+    float moveElapsed = 0.0f;
+    float moveDuration = 0.0f;
+    Ease moveEase = Ease::OutQuad;
+    float alphaElapsed = 0.0f;
+    float alphaDuration = 0.0f;
+    Ease alphaEase = Ease::OutQuad;
+    Crossfade crossfade{};
     ShakeEffect shake{};
 
-    bool active() const noexcept { return (duration > 0.0f && elapsed < duration) || shake.active(); }
+    bool active() const noexcept {
+        return (moveDuration > 0.0f && moveElapsed < moveDuration) ||
+               (alphaDuration > 0.0f && alphaElapsed < alphaDuration) ||
+               crossfade.active() || shake.active();
+    }
 
     void reset() noexcept { *this = ActorMotion{}; }
 
     void startMove(float dx, float dy, float dur, Ease e, bool absolute) noexcept {
+        const bool sameFrame = !absolute && moveDuration > 0.0f && moveElapsed == 0.0f;
         fromX = offsetX;
         fromY = offsetY;
-        fromA = alpha;
-        toX = absolute ? dx : (offsetX + dx);
-        toY = absolute ? dy : (offsetY + dy);
-        toA = alpha;
-        ease = e;
+        toX = absolute ? dx : (sameFrame ? (toX + dx) : (offsetX + dx));
+        toY = absolute ? dy : (sameFrame ? (toY + dy) : (offsetY + dy));
+        moveEase = e;
         if (dur <= 0.0f) {
             offsetX = toX;
             offsetY = toY;
-            duration = elapsed = 0.0f;
+            moveDuration = moveElapsed = 0.0f;
             return;
         }
-        elapsed = 0.0f;
-        duration = dur;
+        moveElapsed = 0.0f;
+        moveDuration = dur;
     }
 
     void startAlpha(float targetAlpha, float dur, Ease e) noexcept {
-        fromX = offsetX;
-        fromY = offsetY;
         fromA = alpha;
-        toX = offsetX;
-        toY = offsetY;
         toA = targetAlpha < 0.0f ? 0.0f : (targetAlpha > 1.0f ? 1.0f : targetAlpha);
-        ease = e;
+        alphaEase = e;
         if (dur <= 0.0f) {
             alpha = toA;
-            duration = elapsed = 0.0f;
+            alphaDuration = alphaElapsed = 0.0f;
             return;
         }
-        elapsed = 0.0f;
-        duration = dur;
+        alphaElapsed = 0.0f;
+        alphaDuration = dur;
     }
 
     void step(float dt) noexcept {
-        if (duration > 0.0f && elapsed < duration) {
-            elapsed += dt;
-            if (elapsed >= duration) {
-                elapsed = duration;
+        if (moveDuration > 0.0f && moveElapsed < moveDuration) {
+            moveElapsed += dt;
+            if (moveElapsed >= moveDuration) {
+                moveElapsed = moveDuration;
                 offsetX = toX;
                 offsetY = toY;
-                alpha = toA;
             } else {
-                const float t = applyEase(ease, elapsed / duration);
+                const float t = applyEase(moveEase, moveElapsed / moveDuration);
                 offsetX = fromX + (toX - fromX) * t;
                 offsetY = fromY + (toY - fromY) * t;
+            }
+        }
+        if (alphaDuration > 0.0f && alphaElapsed < alphaDuration) {
+            alphaElapsed += dt;
+            if (alphaElapsed >= alphaDuration) {
+                alphaElapsed = alphaDuration;
+                alpha = toA;
+            } else {
+                const float t = applyEase(alphaEase, alphaElapsed / alphaDuration);
                 alpha = fromA + (toA - fromA) * t;
             }
         }
+        crossfade.step(dt);
         shake.step(dt);
     }
 
     void settle() noexcept {
-        if (duration > 0.0f && elapsed < duration) {
-            elapsed = duration;
+        if (moveDuration > 0.0f && moveElapsed < moveDuration) {
+            moveElapsed = moveDuration;
             offsetX = toX;
             offsetY = toY;
+        }
+        if (alphaDuration > 0.0f && alphaElapsed < alphaDuration) {
+            alphaElapsed = alphaDuration;
             alpha = toA;
         }
+        crossfade.settle();
         shake.settle();
     }
 };
@@ -343,6 +377,7 @@ struct AnimationState {
     Crossfade eventFade{};
     ScreenFade screenFade{};
     ShakeEffect cameraShake{};
+    ActorMotion cameraPan{};
     ActorMotion actors[kMaxActors]{};
     float waitLeft = 0.0f;
     float iconTime = 0.0f;
@@ -369,7 +404,7 @@ struct AnimationState {
 
     bool active() const noexcept {
         if (bgFade.active() || eventFade.active() || screenFade.active() || cameraShake.active() ||
-            waitLeft > 0.0f)
+            cameraPan.active() || waitLeft > 0.0f)
             return true;
         for (int i = 0; i < kMaxActors; ++i)
             if (actors[i].active())
@@ -386,6 +421,7 @@ struct AnimationState {
         eventFade.step(dt);
         screenFade.step(dt);
         cameraShake.step(dt);
+        cameraPan.step(dt);
         for (int i = 0; i < kMaxActors; ++i)
             actors[i].step(dt);
         if (waitLeft > 0.0f) {
@@ -400,6 +436,7 @@ struct AnimationState {
         eventFade.settle();
         screenFade.settle();
         cameraShake.settle();
+        cameraPan.settle();
         for (int i = 0; i < kMaxActors; ++i)
             actors[i].settle();
         waitLeft = 0.0f;

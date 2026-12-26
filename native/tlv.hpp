@@ -11,6 +11,7 @@ enum TlvTag : uint8_t {
     TlvText = 0x01,
     TlvFormats = 0x02,
     TlvBytes = 0x03,
+    TlvConfigs = 0x04,
     TlvError = 0x7f,
 };
 

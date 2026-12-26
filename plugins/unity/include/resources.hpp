@@ -14,7 +14,10 @@ struct Ref {
     u32 width = 0;
     u32 height = 0;
     u32 format = 0;
+    int x = 0;
     int y = 0;
+    float scale = 1.0f;
+    int order = 0;
     const char *file = nullptr; // Absolute path for textures, string value for aliases.
 };
 
@@ -216,7 +219,8 @@ struct ResourceTable {
         }
     }
 
-    void aliasImage(const char *name, const char *variant, const char *file, int y) noexcept {
+    void aliasImage(const char *name, const char *variant, const char *file, int x, int y,
+                    float scale = 1.0f) noexcept {
         if (!name || !*name || !file || !*file)
             return;
         const Ref *tex = slot(stemHash(file, ocha_len(file)), keyHash("texture"), false);
@@ -229,7 +233,9 @@ struct ResourceTable {
             r->format = tex->format;
             r->width = tex->width;
             r->height = tex->height;
+            r->x = x;
             r->y = y;
+            r->scale = scale > 0.0f ? scale : 1.0f;
         }
     }
 
